@@ -26,6 +26,7 @@ from .shared import (
 from .brain import Brain
 from .context import assemble_project_context, assemble_outcome_history
 from .memory import Memory
+from .explorer import Explorer
 
 
 # ── Stats ──────────────────────────────────────────────────────────────
@@ -190,6 +191,7 @@ class Daemon:
         self._inbox: Inbox | None = None
         self._brain: Brain | None = None
         self._memory: Memory | None = None
+        self._explorer: Explorer | None = None
         self._orch_cls = None
         self._db_cls = None
         self._reg_cls = None
@@ -222,6 +224,12 @@ class Daemon:
         self._memory = Memory(self.logger)
         self._memory.load()
         self.logger.log(f"  Memory: {len(self._memory.projects)} projects, {len(self._memory.patterns)} patterns")
+
+        self._explorer = Explorer(
+            logger=self.logger,
+            model=self.brain_model or "ollama/qwen2.5-coder:14b",
+        )
+        self.logger.log(f"  Explorer: {'available' if self._explorer._possibilities_available else 'not installed'}")
 
         try:
             sys.path.insert(0, str(Path.home() / "zion/projects/autodev"))
@@ -314,12 +322,46 @@ class Daemon:
 
         # If no tasks, ask brain to plan
         if not project.tasks:
-            self.logger.log("No tasks -- brain planning")
+            self.logger.log("No tasks -- exploring + planning")
+            write_heartbeat("exploring", project=project.name)
+
+            # ── DIVERGE: Run possibility exploration first ──
+            exploration_ctx = ""
+            if self._explorer and self._explorer._possibilities_available:
+                result = self._explorer.explore_project(
+                    project_path=project_path,
+                    project_name=project.name,
+                    max_depth=2,
+                    max_nodes=30,
+                )
+                if result:
+                    exploration_ctx = self._explorer.build_exploration_context(project.name)
+                    # Also inject contrarian/wildcard into memory
+                    if result.contrarian_ideas:
+                        for idea in result.contrarian_ideas[:3]:
+                            self._memory.add_note(
+                                project.name,
+                                f"Contrarian idea from exploration: {idea['title']} -- {idea['description'][:80]}"
+                            )
+                    if result.wildcard_ideas:
+                        for idea in result.wildcard_ideas[:3]:
+                            self._memory.add_note(
+                                project.name,
+                                f"Wildcard idea from exploration: {idea['title']} -- {idea['description'][:80]}"
+                            )
+
+            # ── CONVERGE: Brain plans based on exploration + context ──
             write_heartbeat("brain_planning", project=project.name)
             ctx = assemble_project_context(
                 project_path=project_path, project_name=project.name,
                 language=project.language,
             )
+            if exploration_ctx:
+                ctx = f"{exploration_ctx}\n\n{ctx}"
+            if self._memory:
+                memory_ctx = self._memory.build_brain_context(project.name, str(project_path))
+                ctx = f"{memory_ctx}\n\n{ctx}"
+
             tasks = self._brain.plan_project(ctx)
             self.stats.record_brain_call()
             if tasks:
@@ -376,6 +418,12 @@ class Daemon:
         if self._memory:
             memory_ctx = self._memory.build_brain_context(project.name, str(project_path))
             ctx = f"{memory_ctx}\n\n{ctx}"
+
+        # Inject exploration results if available
+        if self._explorer:
+            expl_ctx = self._explorer.build_exploration_context(project.name)
+            if expl_ctx:
+                ctx = f"{expl_ctx}\n\n{ctx}"
 
         previous = db.get_outcomes(project.name, task.id)
         outcome_history = assemble_outcome_history(previous)
@@ -462,11 +510,50 @@ class Daemon:
         write_heartbeat("brain_recovery", project=project.name)
 
         project_path = Path(project.path) if project.path else Path.home() / "zion/projects" / project.name
+
+        # ── If stuck, run possibility exploration for contrarian ideas ──
+        if self._memory and self._explorer and self._explorer._possibilities_available:
+            pm = self._memory.projects.get(project.name)
+            if pm and pm.is_struggling:
+                self.logger.log("STUCK: running possibility exploration for recovery")
+                write_heartbeat("exploring_stuck", project=project.name)
+
+                # Get failed approaches from memory
+                failed = [
+                    o.get("task_title", "")
+                    for o in pm.last_n_outcomes[-5:]
+                    if not o.get("success", True)
+                ]
+
+                result = self._explorer.explore_stuck(
+                    project_path=project_path,
+                    project_name=project.name,
+                    stuck_reason=f"{pm.consecutive_failures} consecutive failures. Last outcome: {pm.last_n_outcomes[-1].get('outcome', 'unknown') if pm.last_n_outcomes else 'unknown'}",
+                    failed_approaches=failed,
+                )
+
+                if result and (result.contrarian_ideas or result.wildcard_ideas):
+                    # Feed contrarian ideas to brain as new options
+                    self.logger.log(
+                        f"EXPLORER: found {len(result.contrarian_ideas)} contrarian, "
+                        f"{len(result.wildcard_ideas)} wildcard ideas"
+                    )
+
+        # ── Brain decides what to do ──
         ctx = assemble_project_context(
             project_path=project_path, project_name=project.name,
             tasks=[t.to_dict() for t in project.tasks],
             progress_pct=project.progress_pct, language=project.language,
         )
+
+        # Inject exploration + memory context
+        if self._explorer:
+            expl_ctx = self._explorer.build_exploration_context(project.name)
+            if expl_ctx:
+                ctx = f"{expl_ctx}\n\n{ctx}"
+        if self._memory:
+            memory_ctx = self._memory.build_brain_context(project.name, str(project_path))
+            ctx = f"{memory_ctx}\n\n{ctx}"
 
         decision = self._brain.think(ctx, "Project stuck: failed tasks, no pending.")
         self.stats.record_brain_call()
