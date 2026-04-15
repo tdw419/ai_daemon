@@ -1,0 +1,501 @@
+"""
+Memory -- persistent learnings for the daemon.
+
+The daemon's hippocampus. Stores accumulated wisdom about:
+  - What worked and what didn't, per project
+  - Patterns across projects (language-specific, task-type-specific)
+  - Stuck detection state
+  - Strategy adjustments
+
+File layout:
+  data/memory/
+    learnings.md          -- human-readable accumulated wisdom
+    projects/
+      <name>.json         -- per-project history (last N outcomes, strategies tried)
+    patterns.json         -- cross-project patterns (language quirks, common failures)
+    stuck_state.json      -- current stuck detection state
+
+The brain reads learnings.md + project history at the start of each cycle.
+After each cycle, the daemon writes what it learned.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .shared import DaemonLogger, DATA_DIR
+
+MEMORY_DIR = DATA_DIR / "memory"
+LEARNINGS_FILE = MEMORY_DIR / "learnings.md"
+PROJECTS_DIR = MEMORY_DIR / "projects"
+PATTERNS_FILE = MEMORY_DIR / "patterns.json"
+STUCK_FILE = MEMORY_DIR / "stuck_state.json"
+
+# Max lines in learnings.md before compaction
+MAX_LEARNINGS_LINES = 200
+# Max outcomes per project before pruning
+MAX_PROJECT_OUTCOMES = 50
+
+
+@dataclass
+class ProjectMemory:
+    """Per-project accumulated history."""
+    name: str
+    total_cycles: int = 0
+    total_successes: int = 0
+    total_failures: int = 0
+    last_n_outcomes: list[dict] = field(default_factory=list)  # last N outcomes
+    strategies_tried: dict[str, int] = field(default_factory=dict)  # strategy -> count
+    last_success_ts: float = 0.0
+    last_failure_ts: float = 0.0
+    consecutive_failures: int = 0
+    notes: list[str] = field(default_factory=list)  # free-form observations
+
+    @property
+    def success_rate(self) -> float:
+        return self.total_successes / max(self.total_cycles, 1)
+
+    @property
+    def is_stuck(self) -> bool:
+        """Stuck if 5+ consecutive failures."""
+        return self.consecutive_failures >= 5
+
+    @property
+    def is_struggling(self) -> bool:
+        """Struggling if 3+ consecutive failures."""
+        return self.consecutive_failures >= 3
+
+
+@dataclass
+class StuckState:
+    """Tracks whether the daemon is stuck globally."""
+    cycles_without_progress: int = 0
+    last_progress_ts: float = 0.0
+    strategy_escalation_level: int = 0  # 0=normal, 1=cautious, 2=decompose, 3=ask_human
+    stuck_detected_at: float = 0.0
+    actions_taken: list[str] = field(default_factory=list)
+
+    @property
+    def is_stuck(self) -> bool:
+        return self.cycles_without_progress >= 8
+
+    @property
+    def is_struggling(self) -> bool:
+        return self.cycles_without_progress >= 4
+
+
+@dataclass
+class Pattern:
+    """A cross-project pattern the daemon has learned."""
+    trigger: str  # when this pattern applies
+    observation: str  # what was observed
+    strategy: str  # what to do about it
+    source_projects: list[str]  # which projects taught this
+    confidence: float  # 0-1, how sure we are
+    learned_at: float  # timestamp
+    times_applied: int = 0
+    times_succeeded: int = 0
+
+
+class Memory:
+    """The daemon's persistent memory system.
+
+    Usage:
+        mem = Memory(logger)
+        mem.load()
+
+        # Before brain call -- inject learnings into context
+        context = mem.build_brain_context("geometry_os")
+
+        # After cycle -- record what happened
+        mem.record_outcome("geometry_os", success=True, ...)
+        mem.save()
+    """
+
+    def __init__(self, logger: DaemonLogger) -> None:
+        self.logger = logger
+        self.projects: dict[str, ProjectMemory] = {}
+        self.patterns: list[Pattern] = []
+        self.stuck = StuckState()
+        self.learnings_lines: list[str] = []
+
+    def load(self) -> None:
+        """Load all memory from disk."""
+        MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+        PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+
+        # Load learnings
+        if LEARNINGS_FILE.exists():
+            self.learnings_lines = LEARNINGS_FILE.read_text().strip().split("\n")
+
+        # Load project histories
+        for pf in PROJECTS_DIR.glob("*.json"):
+            try:
+                data = json.loads(pf.read_text())
+                name = data.get("name", pf.stem)
+                pm = ProjectMemory(name=name)
+                pm.total_cycles = data.get("total_cycles", 0)
+                pm.total_successes = data.get("total_successes", 0)
+                pm.total_failures = data.get("total_failures", 0)
+                pm.last_n_outcomes = data.get("last_n_outcomes", [])[-MAX_PROJECT_OUTCOMES:]
+                pm.strategies_tried = data.get("strategies_tried", {})
+                pm.last_success_ts = data.get("last_success_ts", 0.0)
+                pm.last_failure_ts = data.get("last_failure_ts", 0.0)
+                pm.consecutive_failures = data.get("consecutive_failures", 0)
+                pm.notes = data.get("notes", [])
+                self.projects[name] = pm
+            except (json.JSONDecodeError, Exception) as e:
+                self.logger.log(f"MEMORY: failed to load {pf.name}: {e}")
+
+        # Load patterns
+        if PATTERNS_FILE.exists():
+            try:
+                pdata = json.loads(PATTERNS_FILE.read_text())
+                self.patterns = []
+                for p in pdata:
+                    self.patterns.append(Pattern(
+                        trigger=p.get("trigger", ""),
+                        observation=p.get("observation", ""),
+                        strategy=p.get("strategy", ""),
+                        source_projects=p.get("source_projects", []),
+                        confidence=p.get("confidence", 0.5),
+                        learned_at=p.get("learned_at", 0),
+                        times_applied=p.get("times_applied", 0),
+                        times_succeeded=p.get("times_succeeded", 0),
+                    ))
+            except (json.JSONDecodeError, Exception) as e:
+                self.logger.log(f"MEMORY: failed to load patterns: {e}")
+
+        # Load stuck state
+        if STUCK_FILE.exists():
+            try:
+                sdata = json.loads(STUCK_FILE.read_text())
+                self.stuck = StuckState(
+                    cycles_without_progress=sdata.get("cycles_without_progress", 0),
+                    last_progress_ts=sdata.get("last_progress_ts", 0.0),
+                    strategy_escalation_level=sdata.get("strategy_escalation_level", 0),
+                    stuck_detected_at=sdata.get("stuck_detected_at", 0.0),
+                    actions_taken=sdata.get("actions_taken", []),
+                )
+            except (json.JSONDecodeError, Exception):
+                self.stuck = StuckState()
+
+        self.logger.log(
+            f"MEMORY: loaded {len(self.projects)} projects, "
+            f"{len(self.patterns)} patterns, "
+            f"{len(self.learnings_lines)} learnings lines"
+        )
+
+    def save(self) -> None:
+        """Write all memory to disk."""
+        MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+        PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+
+        # Save learnings
+        if self.learnings_lines:
+            LEARNINGS_FILE.write_text("\n".join(self.learnings_lines) + "\n")
+
+        # Save project histories
+        for name, pm in self.projects.items():
+            safe_name = name.replace("/", "_").replace(" ", "_")
+            pf = PROJECTS_DIR / f"{safe_name}.json"
+            pf.write_text(json.dumps({
+                "name": pm.name,
+                "total_cycles": pm.total_cycles,
+                "total_successes": pm.total_successes,
+                "total_failures": pm.total_failures,
+                "last_n_outcomes": pm.last_n_outcomes[-MAX_PROJECT_OUTCOMES:],
+                "strategies_tried": pm.strategies_tried,
+                "last_success_ts": pm.last_success_ts,
+                "last_failure_ts": pm.last_failure_ts,
+                "consecutive_failures": pm.consecutive_failures,
+                "notes": pm.notes[-20:],  # keep last 20 notes
+            }, indent=2, default=str))
+
+        # Save patterns
+        PATTERNS_FILE.write_text(json.dumps([
+            {
+                "trigger": p.trigger,
+                "observation": p.observation,
+                "strategy": p.strategy,
+                "source_projects": p.source_projects,
+                "confidence": p.confidence,
+                "learned_at": p.learned_at,
+                "times_applied": p.times_applied,
+                "times_succeeded": p.times_succeeded,
+            }
+            for p in self.patterns
+        ], indent=2))
+
+        # Save stuck state
+        STUCK_FILE.write_text(json.dumps({
+            "cycles_without_progress": self.stuck.cycles_without_progress,
+            "last_progress_ts": self.stuck.last_progress_ts,
+            "strategy_escalation_level": self.stuck.strategy_escalation_level,
+            "stuck_detected_at": self.stuck.stuck_detected_at,
+            "actions_taken": self.stuck.actions_taken[-20:],
+        }, indent=2))
+
+    def record_outcome(
+        self,
+        project_name: str,
+        success: bool,
+        task_title: str = "",
+        task_prompt: str = "",
+        outcome_summary: str = "",
+        duration_s: float = 0,
+        model_used: str = "",
+    ) -> None:
+        """Record the outcome of a cycle."""
+        if project_name not in self.projects:
+            self.projects[project_name] = ProjectMemory(name=project_name)
+
+        pm = self.projects[project_name]
+        pm.total_cycles += 1
+        pm.last_n_outcomes.append({
+            "ts": time.time(),
+            "success": success,
+            "task_title": task_title,
+            "outcome": outcome_summary[:200],
+            "duration_s": round(duration_s),
+            "model": model_used,
+        })
+        pm.last_n_outcomes = pm.last_n_outcomes[-MAX_PROJECT_OUTCOMES:]
+
+        if success:
+            pm.total_successes += 1
+            pm.last_success_ts = time.time()
+            pm.consecutive_failures = 0
+            self.stuck.cycles_without_progress = 0
+            self.stuck.last_progress_ts = time.time()
+        else:
+            pm.total_failures += 1
+            pm.last_failure_ts = time.time()
+            pm.consecutive_failures += 1
+            self.stuck.cycles_without_progress += 1
+
+        # Track strategy
+        strategy_key = model_used or "default"
+        pm.strategies_tried[strategy_key] = pm.strategies_tried.get(strategy_key, 0) + 1
+
+        # Auto-generate learning for failures
+        if not success and pm.consecutive_failures >= 3:
+            self._auto_learn_failure(pm, task_title, outcome_summary)
+
+        # Update stuck escalation
+        self._update_stuck_escalation(project_name)
+
+    def _auto_learn_failure(self, pm: ProjectMemory, task: str, outcome: str) -> None:
+        """Auto-generate a learning when a project keeps failing."""
+        ts = time.strftime("%Y-%m-%d %H:%M")
+        learning = (
+            f"- [{ts}] {pm.name}: {pm.consecutive_failures} consecutive failures. "
+            f"Last: '{task[:50]}' -- {outcome[:80]}"
+        )
+        self.learnings_lines.append(learning)
+
+        # Compact if too long
+        if len(self.learnings_lines) > MAX_LEARNINGS_LINES:
+            self._compact_learnings()
+
+    def _compact_learnings(self) -> None:
+        """Compact learnings.md -- keep recent, summarize old."""
+        # Keep the header (if any) and last 50 lines
+        header = []
+        body = self.learnings_lines
+        if body and not body[0].startswith("-"):
+            header = [body[0]]
+            body = body[1:]
+
+        # Keep last 100 lines (out of 200 max)
+        kept = body[-100:]
+
+        if len(body) > 100:
+            # Summarize the discarded lines into a note
+            ts = time.strftime("%Y-%m-%d %H:%M")
+            old_count = len(body) - 100
+            kept.insert(0, f"- [{ts}] (compacted {old_count} older learnings)")
+
+        self.learnings_lines = header + kept
+
+    def _update_stuck_escalation(self, project_name: str) -> None:
+        """Escalate strategy based on stuck state."""
+        if self.stuck.is_stuck and self.stuck.strategy_escalation_level < 3:
+            old_level = self.stuck.strategy_escalation_level
+            self.stuck.strategy_escalation_level = min(old_level + 1, 3)
+            self.stuck.stuck_detected_at = time.time()
+
+            level_names = {0: "normal", 1: "cautious", 2: "decompose", 3: "ask_human"}
+            self.stuck.actions_taken.append(
+                f"Escalated to {level_names[self.stuck.strategy_escalation_level]} "
+                f"after {self.stuck.cycles_without_progress} cycles without progress"
+            )
+            self.logger.log(
+                f"STUCK: escalating to {level_names[self.stuck.strategy_escalation_level]} "
+                f"(no progress for {self.stuck.cycles_without_progress} cycles)"
+            )
+
+        # De-escalate on success
+        if self.stuck.cycles_without_progress == 0 and self.stuck.strategy_escalation_level > 0:
+            self.stuck.strategy_escalation_level = max(0, self.stuck.strategy_escalation_level - 1)
+
+    def add_pattern(
+        self,
+        trigger: str,
+        observation: str,
+        strategy: str,
+        source_project: str = "",
+        confidence: float = 0.5,
+    ) -> None:
+        """Record a cross-project pattern."""
+        self.patterns.append(Pattern(
+            trigger=trigger,
+            observation=observation,
+            strategy=strategy,
+            source_projects=[source_project] if source_project else [],
+            confidence=confidence,
+            learned_at=time.time(),
+        ))
+
+        ts = time.strftime("%Y-%m-%d %H:%M")
+        self.learnings_lines.append(
+            f"- [{ts}] PATTERN: {trigger} -> {strategy} "
+            f"(from {source_project}, confidence={confidence:.0%})"
+        )
+
+    def add_note(self, project_name: str, note: str) -> None:
+        """Add a free-form note about a project."""
+        if project_name not in self.projects:
+            self.projects[project_name] = ProjectMemory(name=project_name)
+        self.projects[project_name].notes.append(
+            f"[{time.strftime('%Y-%m-%d %H:%M')}] {note}"
+        )
+
+    def build_brain_context(self, project_name: str = "") -> str:
+        """Build the memory context string for the brain.
+
+        This gets injected into the brain's prompt so it can
+        learn from past mistakes instead of repeating them.
+        """
+        parts: list[str] = []
+
+        # Stuck state
+        if self.stuck.is_struggling:
+            level_names = {0: "normal", 1: "cautious", 2: "decompose", 3: "ask_human"}
+            level = level_names.get(self.stuck.strategy_escalation_level, "normal")
+            parts.append(f"WARNING: Daemon is struggling ({self.stuck.cycles_without_progress} cycles without progress)")
+            parts.append(f"Strategy level: {level}")
+            if self.stuck.actions_taken:
+                parts.append("Recent actions: " + "; ".join(self.stuck.actions_taken[-3:]))
+            parts.append("")
+
+        # Project-specific memory
+        if project_name and project_name in self.projects:
+            pm = self.projects[project_name]
+            parts.append(f"Project memory ({project_name}):")
+            parts.append(f"  Total cycles: {pm.total_cycles}")
+            parts.append(f"  Success rate: {pm.success_rate:.0%}")
+            parts.append(f"  Consecutive failures: {pm.consecutive_failures}")
+            if pm.is_stuck:
+                parts.append(f"  STATUS: STUCK -- consider different approach or decomposing tasks")
+            elif pm.is_struggling:
+                parts.append(f"  STATUS: STRUGGLING -- try smaller tasks or different model")
+
+            # Recent outcome pattern
+            if pm.last_n_outcomes:
+                recent = pm.last_n_outcomes[-5:]
+                outcomes_str = ", ".join(
+                    "OK" if o["success"] else "FAIL" for o in recent
+                )
+                parts.append(f"  Recent: [{outcomes_str}]")
+
+            # Strategies tried
+            if pm.strategies_tried:
+                best = max(pm.strategies_tried.items(), key=lambda x: x[1])
+                parts.append(f"  Most-used strategy: {best[0]} ({best[1]} times)")
+
+            # Notes
+            if pm.notes:
+                parts.append("  Notes:")
+                for note in pm.notes[-3:]:
+                    parts.append(f"    {note}")
+            parts.append("")
+
+        # Cross-project patterns
+        relevant_patterns = self._relevant_patterns(project_name)
+        if relevant_patterns:
+            parts.append("Known patterns:")
+            for p in relevant_patterns[:5]:
+                parts.append(f"  - {p.trigger}: {p.strategy} (confidence={p.confidence:.0%})")
+            parts.append("")
+
+        # Recent learnings
+        recent_learnings = [
+            l for l in self.learnings_lines
+            if l.startswith("-")
+        ][-5:]
+        if recent_learnings:
+            parts.append("Recent learnings:")
+            for l in recent_learnings:
+                parts.append(f"  {l}")
+            parts.append("")
+
+        return "\n".join(parts) if parts else "(no prior memory)"
+
+    def _relevant_patterns(self, project_name: str = "") -> list[Pattern]:
+        """Get patterns relevant to the current project."""
+        pm = self.projects.get(project_name)
+        if not pm:
+            return self.patterns[:5]
+
+        relevant = []
+        for p in self.patterns:
+            # Check if pattern's source projects include this project
+            if project_name in p.source_projects:
+                relevant.append(p)
+                continue
+            # Check if pattern trigger matches project notes/outcomes
+            for outcome in pm.last_n_outcomes[-10:]:
+                if p.trigger.lower() in outcome.get("outcome", "").lower():
+                    relevant.append(p)
+                    break
+
+        # Fill with general patterns
+        if len(relevant) < 3:
+            general = [p for p in self.patterns if p not in relevant]
+            relevant.extend(general[:3 - len(relevant)])
+
+        return sorted(relevant, key=lambda p: p.confidence, reverse=True)
+
+    def get_strategy_recommendation(self, project_name: str = "") -> dict[str, Any]:
+        """Get strategy recommendations based on memory."""
+        rec: dict[str, Any] = {
+            "escalation_level": self.stuck.strategy_escalation_level,
+            "task_size": "normal",
+            "model_suggestion": "",
+            "should_pause": False,
+            "reason": "",
+        }
+
+        pm = self.projects.get(project_name)
+
+        if self.stuck.strategy_escalation_level >= 3:
+            rec["should_pause"] = True
+            rec["reason"] = "Daemon is deeply stuck. Needs human intervention."
+            return rec
+
+        if self.stuck.strategy_escalation_level >= 2:
+            rec["task_size"] = "tiny"
+            rec["reason"] = "Struggling -- decompose into very small tasks."
+            return rec
+
+        if pm and pm.is_struggling:
+            rec["task_size"] = "small"
+            rec["reason"] = f"Project struggling ({pm.consecutive_failures} consecutive failures). Use smaller tasks."
+            return rec
+
+        return rec

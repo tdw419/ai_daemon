@@ -6,6 +6,7 @@ ai_daemon/brain.py
 ai_daemon/cli.py
 ai_daemon/context.py
 ai_daemon/daemon.py
+ai_daemon/memory.py
 ai_daemon/shared.py
 ai_daemon/watchdog.py
 ai_daemon.egg-info/PKG-INFO

@@ -25,6 +25,7 @@ from .shared import (
 )
 from .brain import Brain
 from .context import assemble_project_context, assemble_outcome_history
+from .memory import Memory
 
 
 # ── Stats ──────────────────────────────────────────────────────────────
@@ -188,6 +189,7 @@ class Daemon:
         self._running = False
         self._inbox: Inbox | None = None
         self._brain: Brain | None = None
+        self._memory: Memory | None = None
         self._orch_cls = None
         self._db_cls = None
         self._reg_cls = None
@@ -216,6 +218,10 @@ class Daemon:
             provider=self.brain_provider,
             rfl_iterations=self.rfl_iterations,
         )
+
+        self._memory = Memory(self.logger)
+        self._memory.load()
+        self.logger.log(f"  Memory: {len(self._memory.projects)} projects, {len(self._memory.patterns)} patterns")
 
         try:
             sys.path.insert(0, str(Path.home() / "zion/projects/autodev"))
@@ -277,6 +283,15 @@ class Daemon:
         self._last_task = ""
         self.logger.log(f"--- Cycle #{self.stats.total_cycles + 1} ---")
 
+        # ── Check stuck state ────────────────────────────────────────
+        if self._memory:
+            rec = self._memory.get_strategy_recommendation()
+            if rec.get("should_pause"):
+                self.logger.log(f"STUCK: {rec.get('reason', 'deeply stuck')}")
+                write_heartbeat("needs_human", reason=rec.get("reason", ""))
+                do_pause()
+                return False
+
         # Pick project
         reg = self._reg_cls(self.autodev_registry_path)
         project = reg.next_due()
@@ -316,6 +331,12 @@ class Daemon:
                 ]
                 reg.update_project(project)
                 self.logger.log(f"Brain generated {len(tasks)} tasks")
+
+                # Record planning success to memory
+                if self._memory:
+                    self._memory.record_outcome(project.name, True, task_title="planning")
+                    self._memory.save()
+
                 return True
             self.logger.log("Brain produced no tasks")
             return False
@@ -350,6 +371,12 @@ class Daemon:
             tasks=[t.to_dict() for t in project.tasks],
             progress_pct=project.progress_pct, language=project.language,
         )
+
+        # Inject memory into context
+        if self._memory:
+            memory_ctx = self._memory.build_brain_context(project.name)
+            ctx = f"{memory_ctx}\n\n{ctx}"
+
         previous = db.get_outcomes(project.name, task.id)
         outcome_history = assemble_outcome_history(previous)
 
@@ -403,6 +430,17 @@ class Daemon:
                 self.logger.log(f"FAILED (retry): {result.outcome.summary}")
 
         reg.update_project(project)
+
+        # Record to memory
+        if self._memory:
+            self._memory.record_outcome(
+                project_name=project.name,
+                success=result.success,
+                task_title=task.title,
+                outcome_summary=result.outcome.summary,
+                model_used=model,
+            )
+            self._memory.save()
 
         db.log_outcome(
             project=project.name, task_id=task.id,

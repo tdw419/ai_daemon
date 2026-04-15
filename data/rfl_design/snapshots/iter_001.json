@@ -1,0 +1,19 @@
+{
+  "iteration": 1,
+  "elapsed": 42.05214238166809,
+  "turns": [
+    {
+      "role": "user",
+      "content": "{{prompt}}",
+      "timestamp": null,
+      "iteration": 0
+    },
+    {
+      "role": "assistant",
+      "content": "Hey Jericho \u2014 looks like your message came through as a literal `{{prompt}}` template variable instead of actual content. Might be a templating hiccup.\n\nWhat did you want to work on?",
+      "timestamp": null,
+      "iteration": 0
+    }
+  ],
+  "total_tokens_estimate": 47
+}
