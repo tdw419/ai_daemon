@@ -374,7 +374,7 @@ class Daemon:
 
         # Inject memory into context
         if self._memory:
-            memory_ctx = self._memory.build_brain_context(project.name)
+            memory_ctx = self._memory.build_brain_context(project.name, str(project_path))
             ctx = f"{memory_ctx}\n\n{ctx}"
 
         previous = db.get_outcomes(project.name, task.id)

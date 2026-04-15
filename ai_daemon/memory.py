@@ -35,6 +35,52 @@ PROJECTS_DIR = MEMORY_DIR / "projects"
 PATTERNS_FILE = MEMORY_DIR / "patterns.json"
 STUCK_FILE = MEMORY_DIR / "stuck_state.json"
 
+# ── Error classification patterns ──────────────────────────────────────
+
+ERROR_PATTERNS = {
+    "borrow_checker": {
+        "match": ["cannot borrow", "borrow checker", "mutable borrow",
+                   "multiple mutable borrows", "cannot borrow `self"],
+        "type": "Borrow checker explosion",
+        "advice": "Collect data first, mutate separately. Split into helper functions.",
+    },
+    "test_hallucination": {
+        "match": ["test not found", "no such test", "unresolved import in test"],
+        "type": "Test hallucination",
+        "advice": "Verify test names actually exist before running. Check test file paths.",
+    },
+    "cascading_compile": {
+        "match": ["mismatched types", "expected", "found type",
+                   "no method named", "field does not exist"],
+        "type": "Cascading compile errors",
+        "advice": "Struct changed but call sites not updated. Run cargo build first.",
+    },
+    "timeout": {
+        "match": ["timed out", "deadline exceeded", "TIMEOUT"],
+        "type": "Timeout / infinite loop",
+        "advice": "Likely an infinite loop or exponential blowup. Add limits.",
+    },
+    "permission": {
+        "match": ["permission denied", "EACCES", "read-only"],
+        "type": "Permission error",
+        "advice": "Check file permissions. Don't write to /usr or node_modules.",
+    },
+}
+
+
+def classify_error(error_text: str) -> dict | None:
+    """Classify an error string into a known pattern."""
+    error_lower = error_text.lower()
+    for _key, pattern in ERROR_PATTERNS.items():
+        for trigger in pattern["match"]:
+            if trigger.lower() in error_lower:
+                return {
+                    "type": pattern["type"],
+                    "advice": pattern["advice"],
+                }
+    return None
+
+
 # Max lines in learnings.md before compaction
 MAX_LEARNINGS_LINES = 200
 # Max outcomes per project before pruning
@@ -292,10 +338,21 @@ class Memory:
     def _auto_learn_failure(self, pm: ProjectMemory, task: str, outcome: str) -> None:
         """Auto-generate a learning when a project keeps failing."""
         ts = time.strftime("%Y-%m-%d %H:%M")
-        learning = (
-            f"- [{ts}] {pm.name}: {pm.consecutive_failures} consecutive failures. "
-            f"Last: '{task[:50]}' -- {outcome[:80]}"
-        )
+        
+        # Try to classify the error
+        classified = classify_error(outcome)
+        if classified:
+            learning = (
+                f"- [{ts}] {pm.name}: {pm.consecutive_failures}x FAIL. "
+                f"Pattern: {classified['type']}. "
+                f"Advice: {classified['advice']}"
+            )
+        else:
+            learning = (
+                f"- [{ts}] {pm.name}: {pm.consecutive_failures}x FAIL. "
+                f"Last: '{task[:50]}' -- {outcome[:80]}"
+            )
+        
         self.learnings_lines.append(learning)
 
         # Compact if too long
@@ -375,13 +432,29 @@ class Memory:
             f"[{time.strftime('%Y-%m-%d %H:%M')}] {note}"
         )
 
-    def build_brain_context(self, project_name: str = "") -> str:
+    def build_brain_context(self, project_name: str = "", project_path: str = "") -> str:
         """Build the memory context string for the brain.
 
-        This gets injected into the brain's prompt so it can
-        learn from past mistakes instead of repeating them.
+        Reads both daemon-level memory AND per-project learnings
+        from <project>/.ai_daemon/learnings.md if it exists.
         """
         parts: list[str] = []
+
+        # Per-project learnings file (in the project dir)
+        if project_path:
+            proj_learnings = Path(project_path) / ".ai_daemon" / "learnings.md"
+            if proj_learnings.exists():
+                try:
+                    content = proj_learnings.read_text().strip()
+                    if content:
+                        # Keep it under 3000 chars for brain context
+                        if len(content) > 3000:
+                            content = content[-3000:]
+                        parts.append("## Project Learnings (from .ai_daemon/learnings.md)")
+                        parts.append(content)
+                        parts.append("")
+                except Exception:
+                    pass
 
         # Stuck state
         if self.stuck.is_struggling:
