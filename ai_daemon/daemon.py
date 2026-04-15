@@ -28,6 +28,7 @@ from .context import assemble_project_context, assemble_outcome_history
 from .memory import Memory
 from .explorer import Explorer
 from .reflector import Reflector
+from .notifier import Notifier
 
 
 # ── Stats ──────────────────────────────────────────────────────────────
@@ -212,6 +213,7 @@ class Daemon:
         self._memory: Memory | None = None
         self._explorer: Explorer | None = None
         self._reflector: Reflector | None = None
+        self._notifier: Notifier | None = None
         self._orch_cls = None
         self._db_cls = None
         self._reg_cls = None
@@ -255,6 +257,8 @@ class Daemon:
         self._reflector.load()
         self.logger.log(f"  Reflector: {len(self._reflector.reflections)} past reflections")
 
+        self._notifier = Notifier(self.logger, enabled=True)
+
         try:
             sys.path.insert(0, str(Path.home() / "zion/projects/autodev"))
             from autodev.orchestrator import Orchestrator
@@ -270,6 +274,9 @@ class Daemon:
             remove_pid(); return
 
         write_heartbeat("started", message="AI Daemon starting (brain+hands)")
+
+        if self._notifier:
+            self._notifier.notify_startup(os.getpid(), self.brain_model)
 
         crash_times: list[float] = []
 
@@ -296,6 +303,8 @@ class Daemon:
                 self.logger.log(f"CRASH #{self.stats.total_crashes}: {e}")
                 self.logger.log(traceback.format_exc()[:2000])
                 write_heartbeat("crash", error=str(e), total_crashes=self.stats.total_crashes)
+                if self._notifier:
+                    self._notifier.notify_crash(self.stats.total_crashes, str(e))
                 if len(crash_times) >= self.max_crashes_per_hour:
                     self.logger.log(f"CRASH LIMIT: sleeping 10min")
                     time.sleep(600); crash_times.clear(); continue
@@ -306,6 +315,10 @@ class Daemon:
                 time.sleep(self.cycle_delay)
 
         write_heartbeat("stopped", message="Graceful shutdown")
+        if self._notifier:
+            self._notifier.notify_shutdown(
+                self.stats.total_cycles, self.stats.total_successes, self.stats.uptime_h
+            )
         self.logger.log("AI DAEMON stopped")
         remove_pid()
 
@@ -319,8 +332,11 @@ class Daemon:
         if self._memory:
             rec = self._memory.get_strategy_recommendation()
             if rec.get("should_pause"):
-                self.logger.log(f"STUCK: {rec.get('reason', 'deeply stuck')}")
-                write_heartbeat("needs_human", reason=rec.get("reason", ""))
+                reason = rec.get("reason", "deeply stuck")
+                self.logger.log(f"STUCK: {reason}")
+                write_heartbeat("needs_human", reason=reason)
+                if self._notifier:
+                    self._notifier.notify_needs_human(self._last_project or "unknown", reason)
                 do_pause()
                 return False
 
@@ -398,6 +414,10 @@ class Daemon:
                 reg.update_project(project)
                 self.logger.log(f"Brain generated {len(tasks)} tasks")
 
+                # Notify planning
+                if self._notifier:
+                    self._notifier.notify_planning(project.name, len(tasks))
+
                 # Record planning success to memory
                 if self._memory:
                     self._memory.record_outcome(project.name, True, task_title="planning")
@@ -412,6 +432,8 @@ class Daemon:
         if not task:
             if project.is_complete:
                 self.logger.log(f"Project {project.name} complete")
+                if self._notifier:
+                    self._notifier.notify_project_complete(project.name, len(project.tasks))
                 reg.mark_complete(project.name); return True
             return self._brain_recovery(project, reg)
 
@@ -466,6 +488,8 @@ class Daemon:
             if decision.action == "needs_human":
                 write_heartbeat("needs_human", project=project.name, reason=decision.reasoning)
                 do_pause()
+                if self._notifier:
+                    self._notifier.notify_needs_human(project.name, decision.reasoning)
             else:
                 # Brain couldn't decide -- try using task directly as prompt
                 # before giving up
@@ -524,6 +548,10 @@ class Daemon:
             task.status = TaskStatus.DONE
             task.outcome = result.outcome.summary
             self.logger.log(f"DONE: {result.outcome.summary}")
+            if self._notifier:
+                self._notifier.notify_success(
+                    project.name, task.title, result.outcome.summary, self.stats.total_cycles + 1
+                )
         else:
             task.attempt_count += 1
             task.outcome = result.outcome.summary
@@ -532,6 +560,11 @@ class Daemon:
                 self.logger.log(f"FAILED (final): {result.outcome.summary}")
             else:
                 self.logger.log(f"FAILED (retry): {result.outcome.summary}")
+            if self._notifier:
+                self._notifier.notify_failure(
+                    project.name, task.title, result.outcome.summary,
+                    task.attempt_count, task.max_attempts,
+                )
 
         reg.update_project(project)
 
@@ -672,6 +705,8 @@ class Daemon:
 
         if decision.action == "needs_human":
             write_heartbeat("needs_human", project=project.name, reason=decision.reasoning)
+            if self._notifier:
+                self._notifier.notify_needs_human(project.name, decision.reasoning)
             do_pause()
         return False
 
