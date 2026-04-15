@@ -490,6 +490,10 @@ class Daemon:
             )
             self._memory.save()
 
+            # Periodic re-exploration on success
+            if result.success:
+                self._check_reexploration(project.name, project_path)
+
         db.log_outcome(
             project=project.name, task_id=task.id,
             status=OutcomeStatus(result.outcome.status.value),
@@ -504,6 +508,31 @@ class Daemon:
         )
 
         return result.success
+
+    def _check_reexploration(self, project_name: str, project_path: Path) -> None:
+        """Periodic re-exploration after successful cycles.
+
+        Called after every successful execution to check if we should
+        re-explore the project's possibility space. Runs at most once
+        per 10 successful cycles per project.
+        """
+        if not self._explorer or not self._explorer._possibilities_available:
+            return
+        if not self._memory or project_name not in self._memory.projects:
+            return
+
+        pm = self._memory.projects[project_name]
+        # Re-explore every 10 successful cycles
+        if pm.total_successes > 0 and pm.total_successes % 10 == 0:
+            self.logger.log(f"RE-EXPLORATION: {project_name} ({pm.total_successes} successes)")
+            try:
+                self._explorer.explore_milestone(
+                    project_path=project_path,
+                    project_name=project_name,
+                    completed_task=self._last_task,
+                )
+            except Exception as e:
+                self.logger.log(f"RE-EXPLORATION failed: {e}")
 
     def _brain_recovery(self, project, reg) -> bool:
         self.logger.log(f"Brain recovery for {project.name}")

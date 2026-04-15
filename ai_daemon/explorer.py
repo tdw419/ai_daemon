@@ -73,14 +73,24 @@ class Explorer:
         # result.contrarian_ideas -> wild ideas the daemon wouldn't think of
     """
 
+    # Budget: max LLM calls per day for exploration
+    DEFAULT_DAILY_BUDGET = 100
+    # Cooldown: don't re-explore the same project within this many seconds
+    COOLDOWN_S = 3600  # 1 hour
+
     def __init__(
         self,
         logger: DaemonLogger,
         model: str = "ollama/qwen2.5-coder:14b",
         explore_model: str = "",  # separate model for exploration, defaults to model
+        daily_budget: int = 0,  # 0 = use DEFAULT_DAILY_BUDGET
     ) -> None:
         self.logger = logger
         self.model = explore_model or model
+        self.daily_budget = daily_budget or self.DEFAULT_DAILY_BUDGET
+        self._calls_today = 0
+        self._today_date = time.strftime("%Y-%m-%d")
+        self._last_exploration: dict[str, float] = {}  # project -> timestamp
         self._possibilities_available = self._check_possibilities()
 
     def _check_possibilities(self) -> bool:
@@ -94,6 +104,25 @@ class Explorer:
             return True
         except ImportError:
             return False
+
+    def _check_budget(self) -> bool:
+        """Check if we have budget remaining for today."""
+        today = time.strftime("%Y-%m-%d")
+        if today != self._today_date:
+            self._today_date = today
+            self._calls_today = 0
+        return self._calls_today < self.daily_budget
+
+    def _check_cooldown(self, project_name: str) -> bool:
+        """Check if cooldown has passed since last exploration of this project."""
+        last = self._last_exploration.get(project_name, 0)
+        if time.time() - last < self.COOLDOWN_S:
+            remaining = int(self.COOLDOWN_S - (time.time() - last))
+            self.logger.log(
+                f"EXPLORER: cooldown for {project_name} ({remaining}s remaining)"
+            )
+            return False
+        return True
 
     def explore_project(
         self,
@@ -113,6 +142,13 @@ class Explorer:
         """
         if not self._possibilities_available:
             self.logger.log("EXPLORER: possibilities not available")
+            return None
+
+        if not self._check_budget():
+            self.logger.log("EXPLORER: daily budget exhausted")
+            return None
+
+        if not self._check_cooldown(project_name):
             return None
 
         if not seed_question:
@@ -155,6 +191,10 @@ class Explorer:
 
         # Save to disk
         self._save_result(result, project_name)
+
+        # Track for budget and cooldown
+        self._calls_today += max_nodes  # rough estimate: each node ~= 1 LLM call
+        self._last_exploration[project_name] = time.time()
 
         self.logger.log(
             f"EXPLORER: done ({result.total_nodes} nodes, "
