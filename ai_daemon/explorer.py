@@ -196,10 +196,11 @@ class Explorer:
         self._calls_today += max_nodes  # rough estimate: each node ~= 1 LLM call
         self._last_exploration[project_name] = time.time()
 
+        top_fert = result.top_paths[0]['score'] if result.top_paths else 0
         self.logger.log(
             f"EXPLORER: done ({result.total_nodes} nodes, "
             f"{len(result.top_paths)} paths, "
-            f"top fertility={result.top_paths[0]['score']:.1f if result.top_paths else 0})"
+            f"top fertility={top_fert:.1f})"
         )
 
         return result

@@ -27,6 +27,7 @@ from .brain import Brain
 from .context import assemble_project_context, assemble_outcome_history
 from .memory import Memory
 from .explorer import Explorer
+from .reflector import Reflector
 
 
 # ── Stats ──────────────────────────────────────────────────────────────
@@ -192,6 +193,7 @@ class Daemon:
         self._brain: Brain | None = None
         self._memory: Memory | None = None
         self._explorer: Explorer | None = None
+        self._reflector: Reflector | None = None
         self._orch_cls = None
         self._db_cls = None
         self._reg_cls = None
@@ -230,6 +232,10 @@ class Daemon:
             model=self.brain_model or "ollama/qwen2.5-coder:14b",
         )
         self.logger.log(f"  Explorer: {'available' if self._explorer._possibilities_available else 'not installed'}")
+
+        self._reflector = Reflector(self.logger)
+        self._reflector.load()
+        self.logger.log(f"  Reflector: {len(self._reflector.reflections)} past reflections")
 
         try:
             sys.path.insert(0, str(Path.home() / "zion/projects/autodev"))
@@ -425,6 +431,12 @@ class Daemon:
             if expl_ctx:
                 ctx = f"{expl_ctx}\n\n{ctx}"
 
+        # Inject reflection context if available
+        if self._reflector:
+            refl_ctx = self._reflector.build_reflection_context(project.name)
+            if refl_ctx:
+                ctx = f"{refl_ctx}\n\n{ctx}"
+
         previous = db.get_outcomes(project.name, task.id)
         outcome_history = assemble_outcome_history(previous)
 
@@ -493,6 +505,24 @@ class Daemon:
             # Periodic re-exploration on success
             if result.success:
                 self._check_reexploration(project.name, project_path)
+
+            # Periodic self-reflection
+            if self._reflector and self._reflector.should_reflect(project.name, self.stats.total_cycles):
+                try:
+                    pm = self._memory.projects.get(project.name)
+                    reflection = self._reflector.reflect(
+                        project_name=project.name,
+                        outcomes=pm.last_n_outcomes if pm else [],
+                        memory_context=self._memory.build_brain_context(project.name, str(project_path)),
+                        project_state=ctx[:1000],
+                        cycle_number=self.stats.total_cycles,
+                    )
+                    if reflection and reflection.should_pause:
+                        self.logger.log(f"REFLECTOR: recommends pause -- {reflection.recommendation_detail}")
+                        write_heartbeat("needs_human", reason=reflection.recommendation_detail)
+                        do_pause()
+                except Exception as e:
+                    self.logger.log(f"REFLECTOR: error: {e}")
 
         db.log_outcome(
             project=project.name, task_id=task.id,

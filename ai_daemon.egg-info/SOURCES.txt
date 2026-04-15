@@ -8,6 +8,7 @@ ai_daemon/context.py
 ai_daemon/daemon.py
 ai_daemon/explorer.py
 ai_daemon/memory.py
+ai_daemon/reflector.py
 ai_daemon/shared.py
 ai_daemon/watchdog.py
 ai_daemon.egg-info/PKG-INFO
