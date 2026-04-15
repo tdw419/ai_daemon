@@ -184,3 +184,49 @@ AttributeError: 'list' object has no attribute 'get'
 [2026-04-15 11:50:05] Task: Add minimap overlay to infinite_map.asm (attempt 1)
 [2026-04-15 11:50:05] PHASE 1: Brain...
 [2026-04-15 11:50:05] BRAIN: thinking (daemon-decide template)
+[2026-04-15 11:54:34] BRAIN: skip -- 
+[2026-04-15 11:54:34] Brain: skip -- Unexpected type: str, expected dict. Content: geometry-os-v2
+[2026-04-15 11:54:34] BRAIN: falling back to direct task execution
+[2026-04-15 11:54:34] CRASH #1: name 'BrainDecision' is not defined
+[2026-04-15 11:54:34] Traceback (most recent call last):
+  File "/home/jericho/zion/projects/ai_daemon/ai_daemon/daemon.py", line 289, in run
+    success = self._run_cycle()
+              ^^^^^^^^^^^^^^^^^
+  File "/home/jericho/zion/projects/ai_daemon/ai_daemon/daemon.py", line 474, in _run_cycle
+    decision = BrainDecision(
+               ^^^^^^^^^^^^^
+NameError: name 'BrainDecision' is not defined
+
+[2026-04-15 11:55:44] --- Cycle #1 ---
+[2026-04-15 11:55:44] Project: geometry_os_infinite_map (25%)
+[2026-04-15 11:55:44] Task: Add minimap overlay to infinite_map.asm (attempt 1)
+[2026-04-15 11:55:44] PHASE 1: Brain...
+[2026-04-15 11:55:44] BRAIN: thinking (daemon-decide template)
+[2026-04-15 11:56:59] Signal 15 -- shutting down
+[2026-04-15 11:57:20] ============================================================
+[2026-04-15 11:57:20] AI DAEMON starting (brain+hands)
+[2026-04-15 11:57:20]   PID: 3342277
+[2026-04-15 11:57:20]   Brain: default hermes
+[2026-04-15 11:57:20]   RFL iterations: 3
+[2026-04-15 11:57:20]   Cycle delay: 10.0s
+[2026-04-15 11:57:20] MEMORY: loaded 1 projects, 0 patterns, 0 learnings lines
+[2026-04-15 11:57:20]   Memory: 1 projects, 0 patterns
+[2026-04-15 11:57:20]   Explorer: available
+[2026-04-15 11:57:20]   Reflector: 0 past reflections
+[2026-04-15 11:57:20]   autodev: loaded
+[2026-04-15 11:57:20] --- Cycle #1 ---
+[2026-04-15 11:57:20] Project: geometry_os_infinite_map (25%)
+[2026-04-15 11:57:20] Task: Add minimap overlay to infinite_map.asm (attempt 1)
+[2026-04-15 11:57:20] PHASE 1: Brain...
+[2026-04-15 11:57:20] BRAIN: thinking (daemon-decide template)
+[2026-04-15 12:01:56] BRAIN: skip -- 
+[2026-04-15 12:01:56] Brain: skip -- Unexpected type: str, expected dict. Content: geometry-os-v2
+[2026-04-15 12:01:56] BRAIN: falling back to direct task execution
+[2026-04-15 12:01:56] Brain: Add minimap overlay to infinite_map.asm (confidence=0.5)
+[2026-04-15 12:01:56] PHASE 2: Hands...
+[2026-04-15 12:09:13] DONE: SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 2 changed
+[2026-04-15 12:09:23] --- Cycle #2 ---
+[2026-04-15 12:09:23] Project: geometry_os_infinite_map (50%)
+[2026-04-15 12:09:23] Task: Add desert and lava biomes to infinite_map.asm (attempt 1)
+[2026-04-15 12:09:23] PHASE 1: Brain...
+[2026-04-15 12:09:23] BRAIN: thinking (daemon-decide template)

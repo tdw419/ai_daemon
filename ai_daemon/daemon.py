@@ -23,7 +23,7 @@ from .shared import (
     write_heartbeat, write_status, write_pid, remove_pid, read_pid,
     is_running, is_paused, do_pause, do_resume, DaemonLogger,
 )
-from .brain import Brain
+from .brain import Brain, BrainDecision
 from .context import assemble_project_context, assemble_outcome_history
 from .memory import Memory
 from .explorer import Explorer
