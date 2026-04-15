@@ -284,7 +284,7 @@ class Brain:
             data = data[0]  # take the first item
 
         if not isinstance(data, dict):
-            return BrainDecision(action="skip", reasoning=f"Unexpected type: {type(data)}")
+            return BrainDecision(action="skip", reasoning=f"Unexpected type: {type(data).__name__}, expected dict. Content: {str(data)[:200]}")
 
         return BrainDecision(
             action=data.get("action", "skip"),
@@ -332,10 +332,11 @@ class Brain:
         m = re.search(r'```(?:json)?\s*\n?(.*?)\n?```', text, re.DOTALL)
         if m:
             candidate = m.group(1).strip()
-            # Verify it's valid JSON
+            # Verify it's valid JSON and is a dict or list (not a bare string/number)
             try:
-                json.loads(candidate)
-                return candidate
+                parsed = json.loads(candidate)
+                if isinstance(parsed, (dict, list)):
+                    return candidate
             except json.JSONDecodeError:
                 pass
 

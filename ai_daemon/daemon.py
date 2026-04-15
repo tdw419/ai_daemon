@@ -134,8 +134,17 @@ class Inbox:
             sys.path.insert(0, str(Path.home() / "zion/projects/autodev"))
             from autodev.models import ProjectEntry, ProjectStatus
             from autodev.registry import Registry
+            reg = Registry()
+
+            # Check for duplicate name
+            name = data.get("name", "unnamed")
+            existing = [p for p in reg.list_backlog() if p.name == name]
+            if existing:
+                self.logger.log(f"INBOX: project '{name}' already exists (status={existing[0].status.value}), skipping add")
+                return
+
             project = ProjectEntry(
-                name=data.get("name", "unnamed"),
+                name=name,
                 path=data.get("path", ""),
                 description=data.get("description", ""),
                 status=ProjectStatus.APPROVED if data.get("approve", True) else ProjectStatus.PROPOSED,
@@ -144,7 +153,16 @@ class Inbox:
                 test_command=data.get("test_command", ""),
                 skills=data.get("skills", []),
             )
-            Registry().add_project(project)
+            reg.add_project(project)
+            # Auto-activate if this is the highest priority approved project
+            if project.status == ProjectStatus.APPROVED:
+                backlog = reg.list_backlog()
+                approved = [p for p in backlog if p.status == ProjectStatus.APPROVED]
+                if approved:
+                    approved.sort(key=lambda p: p.priority)
+                    if approved[0].name == name:
+                        reg.set_active(name)
+                        self.logger.log(f"INBOX: activated project '{name}' (highest priority)")
             self.logger.log(f"INBOX: added project '{project.name}'")
         except Exception as e:
             self.logger.log(f"INBOX: failed: {e}")
@@ -448,7 +466,33 @@ class Daemon:
             if decision.action == "needs_human":
                 write_heartbeat("needs_human", project=project.name, reason=decision.reasoning)
                 do_pause()
-            return False
+            else:
+                # Brain couldn't decide -- try using task directly as prompt
+                # before giving up
+                if task.attempt_count == 0:
+                    self.logger.log("BRAIN: falling back to direct task execution")
+                    decision = BrainDecision(
+                        action="execute_task",
+                        task_title=task.title,
+                        task_description=task.description,
+                        task_prompt=f"Complete this task for the project at {project_path}:\n\n"
+                                   f"Title: {task.title}\n\n"
+                                   f"Description: {task.description}\n\n"
+                                   f"Run tests after changes. Language: {project.language or 'auto-detect'}.",
+                        reasoning="Fallback: brain could not generate executor prompt",
+                        confidence=0.5,
+                    )
+                    # Fall through to PHASE 2 below
+                else:
+                    # Count brain-skip as an attempt to prevent infinite loops
+                    task.attempt_count += 1
+                    if task.attempt_count >= task.max_attempts:
+                        from autodev.models import TaskStatus
+                        task.status = TaskStatus.SKIPPED
+                        task.outcome = f"Skipped: brain returned '{decision.action}' {task.max_attempts} times"
+                        self.logger.log(f"Task skipped after {task.attempt_count} brain skips")
+                        reg.update_project(project)
+                    return False
 
         self.logger.log(f"Brain: {decision.task_title} (confidence={decision.confidence:.1f})")
 

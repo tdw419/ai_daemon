@@ -1,7 +1,7 @@
 {
   "name": "geometry_os_infinite_map",
-  "total_cycles": 1,
-  "total_successes": 1,
+  "total_cycles": 2,
+  "total_successes": 2,
   "total_failures": 0,
   "last_n_outcomes": [
     {
@@ -11,12 +11,20 @@
       "outcome": "",
       "duration_s": 0,
       "model": ""
+    },
+    {
+      "ts": 1776269809.4759684,
+      "success": true,
+      "task_title": "Fix stale learnings.md claims about infinite_map.asm",
+      "outcome": "SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 19 changed",
+      "duration_s": 0,
+      "model": ""
     }
   ],
   "strategies_tried": {
-    "default": 1
+    "default": 2
   },
-  "last_success_ts": 1776268811.4339013,
+  "last_success_ts": 1776269809.4759738,
   "last_failure_ts": 0.0,
   "consecutive_failures": 0,
   "notes": []

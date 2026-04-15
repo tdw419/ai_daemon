@@ -128,3 +128,59 @@ AttributeError: 'list' object has no attribute 'get'
 [2026-04-15 11:09:05] PHASE 1: Brain...
 [2026-04-15 11:09:05] BRAIN: thinking (daemon-decide template)
 [2026-04-15 11:09:48] Signal 15 -- shutting down
+[2026-04-15 11:10:54] ============================================================
+[2026-04-15 11:10:54] AI DAEMON starting (brain+hands)
+[2026-04-15 11:10:54]   PID: 3062028
+[2026-04-15 11:10:54]   Brain: default hermes
+[2026-04-15 11:10:54]   RFL iterations: 3
+[2026-04-15 11:10:54]   Cycle delay: 10.0s
+[2026-04-15 11:10:54] MEMORY: loaded 1 projects, 0 patterns, 0 learnings lines
+[2026-04-15 11:10:54]   Memory: 1 projects, 0 patterns
+[2026-04-15 11:10:54]   Explorer: available
+[2026-04-15 11:10:54]   Reflector: 0 past reflections
+[2026-04-15 11:10:54]   autodev: loaded
+[2026-04-15 11:10:54] --- Cycle #1 ---
+[2026-04-15 11:10:54] Project: geometry_os_infinite_map (0%)
+[2026-04-15 11:10:54] Task: Fix stale learnings.md claims about infinite_map.asm (attempt 1)
+[2026-04-15 11:10:54] PHASE 1: Brain...
+[2026-04-15 11:10:54] BRAIN: thinking (daemon-decide template)
+[2026-04-15 11:16:25] BRAIN: execute_task -- Add minimap overlay to infinite_map.asm
+[2026-04-15 11:16:25] Brain: Add minimap overlay to infinite_map.asm (confidence=0.8)
+[2026-04-15 11:16:25] PHASE 2: Hands...
+[2026-04-15 11:16:49] DONE: SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 19 changed
+[2026-04-15 11:16:59] --- Cycle #2 ---
+[2026-04-15 11:16:59] Project: geometry_os_infinite_map (25%)
+[2026-04-15 11:16:59] Task: Add minimap overlay to infinite_map.asm (attempt 1)
+[2026-04-15 11:16:59] PHASE 1: Brain...
+[2026-04-15 11:16:59] BRAIN: thinking (daemon-decide template)
+[2026-04-15 11:22:42] BRAIN: skip -- 
+[2026-04-15 11:22:42] Brain: skip -- Unexpected type: <class 'str'>
+[2026-04-15 11:22:52] --- Cycle #3 ---
+[2026-04-15 11:22:52] Project: geometry_os_infinite_map (25%)
+[2026-04-15 11:22:52] Task: Add minimap overlay to infinite_map.asm (attempt 1)
+[2026-04-15 11:22:52] PHASE 1: Brain...
+[2026-04-15 11:22:52] BRAIN: thinking (daemon-decide template)
+[2026-04-15 11:27:31] BRAIN: skip -- 
+[2026-04-15 11:27:31] Brain: skip -- Unexpected type: <class 'str'>
+[2026-04-15 11:27:41] --- Cycle #4 ---
+[2026-04-15 11:27:41] Project: geometry_os_infinite_map (25%)
+[2026-04-15 11:27:41] Task: Add minimap overlay to infinite_map.asm (attempt 1)
+[2026-04-15 11:27:41] PHASE 1: Brain...
+[2026-04-15 11:27:41] BRAIN: thinking (daemon-decide template)
+[2026-04-15 11:32:09] Signal 15 -- shutting down
+[2026-04-15 11:50:05] ============================================================
+[2026-04-15 11:50:05] AI DAEMON starting (brain+hands)
+[2026-04-15 11:50:05]   PID: 3331842
+[2026-04-15 11:50:05]   Brain: default hermes
+[2026-04-15 11:50:05]   RFL iterations: 3
+[2026-04-15 11:50:05]   Cycle delay: 10.0s
+[2026-04-15 11:50:05] MEMORY: loaded 1 projects, 0 patterns, 0 learnings lines
+[2026-04-15 11:50:05]   Memory: 1 projects, 0 patterns
+[2026-04-15 11:50:05]   Explorer: available
+[2026-04-15 11:50:05]   Reflector: 0 past reflections
+[2026-04-15 11:50:05]   autodev: loaded
+[2026-04-15 11:50:05] --- Cycle #1 ---
+[2026-04-15 11:50:05] Project: geometry_os_infinite_map (25%)
+[2026-04-15 11:50:05] Task: Add minimap overlay to infinite_map.asm (attempt 1)
+[2026-04-15 11:50:05] PHASE 1: Brain...
+[2026-04-15 11:50:05] BRAIN: thinking (daemon-decide template)
