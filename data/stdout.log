@@ -1,0 +1,8 @@
+--- Cycle #1 ---
+  Project: test_project [approved] (0.0%)
+  Generating roadmap for test_project...
+  Created 5 tasks
+--- Cycle #1 ---
+  Project: test_project [approved] (0.0%)
+  Task: Initialize project structure (attempt 1)
+  Router: ollama (local) / qwen3.5-27b (score=0.0) [Complexity score 0.0 -> ollama (local) / qwen3.5-27b]

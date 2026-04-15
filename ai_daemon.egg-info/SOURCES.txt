@@ -1,0 +1,16 @@
+README.md
+pyproject.toml
+ai_daemon/__init__.py
+ai_daemon/__main__.py
+ai_daemon/brain.py
+ai_daemon/cli.py
+ai_daemon/context.py
+ai_daemon/daemon.py
+ai_daemon/shared.py
+ai_daemon/watchdog.py
+ai_daemon.egg-info/PKG-INFO
+ai_daemon.egg-info/SOURCES.txt
+ai_daemon.egg-info/dependency_links.txt
+ai_daemon.egg-info/entry_points.txt
+ai_daemon.egg-info/requires.txt
+ai_daemon.egg-info/top_level.txt
