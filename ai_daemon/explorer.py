@@ -22,6 +22,8 @@ from typing import Any
 
 from .shared import DaemonLogger, DATA_DIR
 
+MEMORY_DIR = DATA_DIR / "memory"
+
 EXPLORATIONS_DIR = DATA_DIR / "explorations"
 
 
@@ -90,8 +92,24 @@ class Explorer:
         self.daily_budget = daily_budget or self.DEFAULT_DAILY_BUDGET
         self._calls_today = 0
         self._today_date = time.strftime("%Y-%m-%d")
-        self._last_exploration: dict[str, float] = {}  # project -> timestamp
+        self._cooldown_file = MEMORY_DIR / "exploration_cooldowns.json"
+        self._last_exploration: dict[str, float] = self._load_cooldowns()
         self._possibilities_available = self._check_possibilities()
+
+    def _load_cooldowns(self) -> dict[str, float]:
+        """Load exploration cooldowns from disk."""
+        try:
+            if self._cooldown_file.exists():
+                data = json.loads(self._cooldown_file.read_text())
+                return {k: float(v) for k, v in data.items()}
+        except (json.JSONDecodeError, ValueError):
+            pass
+        return {}
+
+    def _save_cooldowns(self) -> None:
+        """Persist exploration cooldowns to disk."""
+        MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+        self._cooldown_file.write_text(json.dumps(self._last_exploration))
 
     def _check_possibilities(self) -> bool:
         try:
@@ -195,6 +213,7 @@ class Explorer:
         # Track for budget and cooldown
         self._calls_today += max_nodes  # rough estimate: each node ~= 1 LLM call
         self._last_exploration[project_name] = time.time()
+        self._save_cooldowns()
 
         top_fert = result.top_paths[0]['score'] if result.top_paths else 0
         self.logger.log(

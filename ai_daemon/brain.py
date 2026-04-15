@@ -99,10 +99,13 @@ class Brain:
         Uses daemon-plan template (3 RFL iterations).
         Returns list of {"title": ..., "description": ...}.
         """
-        self.logger.log("BRAIN: planning (daemon-plan template)")
-
         if self._rfl_available:
-            return self._rfl_plan(project_context, outcome_history)
+            self.logger.log("BRAIN: planning (daemon-plan template)")
+            tasks = self._rfl_plan(project_context, outcome_history)
+            if tasks:
+                return tasks
+            self.logger.log("BRAIN: RFL plan returned 0 tasks, trying fallback")
+
         return self._fallback_plan(project_context)
 
     # ── RFL-powered paths ─────────────────────────────────────────────
@@ -196,6 +199,11 @@ class Brain:
             self.logger.log("BRAIN: RFL plan produced no output")
             return []
 
+        # Debug: log what we got
+        self.logger.log(f"BRAIN: RFL raw response ({len(response)} chars): {response[:500]}")
+        if len(response) > 500:
+            self.logger.log(f"BRAIN: RFL response tail: ...{response[-500:]}")
+
         tasks = self._parse_task_list(response)
         self.logger.log(f"BRAIN: RFL plan produced {len(tasks)} tasks")
         return tasks
@@ -268,6 +276,16 @@ class Brain:
             data = json.loads(json_str)
         except json.JSONDecodeError:
             return BrainDecision(action="skip", reasoning=f"Invalid JSON: {json_str[:200]}")
+
+        # Handle case where model returns a list instead of a single object
+        if isinstance(data, list):
+            if len(data) == 0:
+                return BrainDecision(action="skip", reasoning="Empty list returned")
+            data = data[0]  # take the first item
+
+        if not isinstance(data, dict):
+            return BrainDecision(action="skip", reasoning=f"Unexpected type: {type(data)}")
+
         return BrainDecision(
             action=data.get("action", "skip"),
             task_title=data.get("task_title", ""),
@@ -298,21 +316,50 @@ class Brain:
     def _extract_json(text: str) -> str | None:
         """Extract JSON from text that may have markdown fences or noise."""
         import re
+
+        # Strip common hermes warning lines
+        lines = text.split("\n")
+        cleaned_lines = []
+        for line in lines:
+            if line.strip().startswith("⚠️"):
+                continue
+            if "Normalized model" in line:
+                continue
+            cleaned_lines.append(line)
+        text = "\n".join(cleaned_lines)
+
         # Fenced code block
         m = re.search(r'```(?:json)?\s*\n?(.*?)\n?```', text, re.DOTALL)
         if m:
-            return m.group(1).strip()
-        # Bare { ... } or [ ... ]
-        for start_char, end_char in [('{', '}'), ('[', ']')]:
-            start = text.find(start_char)
-            if start == -1:
-                continue
-            depth = 0
-            for i in range(start, len(text)):
-                if text[i] == start_char: depth += 1
-                elif text[i] == end_char:
-                    depth -= 1
-                    if depth == 0: return text[start:i + 1]
+            candidate = m.group(1).strip()
+            # Verify it's valid JSON
+            try:
+                json.loads(candidate)
+                return candidate
+            except json.JSONDecodeError:
+                pass
+
+        # Bare { ... } or [ ... ] -- find the largest valid JSON
+        for start_char, end_char in [('[', ']'), ('{', '}')]:
+            start = 0
+            while True:
+                start = text.find(start_char, start)
+                if start == -1:
+                    break
+                depth = 0
+                for i in range(start, len(text)):
+                    if text[i] == start_char: depth += 1
+                    elif text[i] == end_char:
+                        depth -= 1
+                        if depth == 0:
+                            candidate = text[start:i + 1]
+                            try:
+                                json.loads(candidate)
+                                return candidate
+                            except json.JSONDecodeError:
+                                pass
+                            break
+                start += 1
         return None
 
     # ── Hermes interface ───────────────────────────────────────────────
