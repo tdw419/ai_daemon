@@ -230,3 +230,109 @@ NameError: name 'BrainDecision' is not defined
 [2026-04-15 12:09:23] Task: Add desert and lava biomes to infinite_map.asm (attempt 1)
 [2026-04-15 12:09:23] PHASE 1: Brain...
 [2026-04-15 12:09:23] BRAIN: thinking (daemon-decide template)
+[2026-04-15 12:15:40] BRAIN: skip -- 
+[2026-04-15 12:15:40] Brain: skip -- Unexpected type: str, expected dict. Content: geometry-os-v2
+[2026-04-15 12:15:40] BRAIN: falling back to direct task execution
+[2026-04-15 12:15:40] Brain: Add desert and lava biomes to infinite_map.asm (confidence=0.5)
+[2026-04-15 12:15:40] PHASE 2: Hands...
+[2026-04-15 12:20:09] DONE: SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 1 changed
+[2026-04-15 12:20:20] --- Cycle #3 ---
+[2026-04-15 12:20:20] Project: geometry_os_infinite_map (75%)
+[2026-04-15 12:20:20] Task: Add day/night cycle to infinite_map.asm (attempt 1)
+[2026-04-15 12:20:20] PHASE 1: Brain...
+[2026-04-15 12:20:20] BRAIN: thinking (daemon-decide template)
+[2026-04-15 12:28:15] BRAIN: skip -- 
+[2026-04-15 12:28:15] Brain: skip -- Unexpected type: int, expected dict. Content: 11
+[2026-04-15 12:28:15] BRAIN: falling back to direct task execution
+[2026-04-15 12:28:15] Brain: Add day/night cycle to infinite_map.asm (confidence=0.5)
+[2026-04-15 12:28:15] PHASE 2: Hands...
+[2026-04-15 12:32:41] DONE: SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 1 changed
+[2026-04-15 12:32:51] --- Cycle #4 ---
+[2026-04-15 12:32:51] Project: geometry_os_infinite_map (100%)
+[2026-04-15 12:32:51] Project geometry_os_infinite_map complete
+[2026-04-15 12:33:01] --- Cycle #5 ---
+[2026-04-15 12:33:01] No project
+[2026-04-15 12:33:11] --- Cycle #6 ---
+[2026-04-15 12:33:11] No project
+[2026-04-15 12:33:21] --- Cycle #7 ---
+[2026-04-15 12:33:21] No project
+[2026-04-15 12:33:31] --- Cycle #8 ---
+[2026-04-15 12:33:31] No project
+[2026-04-15 12:33:41] --- Cycle #9 ---
+[2026-04-15 12:33:41] No project
+[2026-04-15 12:33:51] --- Cycle #10 ---
+[2026-04-15 12:33:51] No project
+[2026-04-15 12:34:01] --- Cycle #11 ---
+[2026-04-15 12:34:01] No project
+[2026-04-15 12:34:11] --- Cycle #12 ---
+[2026-04-15 12:34:11] No project
+[2026-04-15 12:34:21] --- Cycle #13 ---
+[2026-04-15 12:34:21] No project
+[2026-04-15 12:34:31] --- Cycle #14 ---
+[2026-04-15 12:34:31] No project
+[2026-04-15 12:34:41] --- Cycle #15 ---
+[2026-04-15 12:34:41] No project
+[2026-04-15 12:34:51] --- Cycle #16 ---
+[2026-04-15 12:34:51] No project
+[2026-04-15 12:35:01] --- Cycle #17 ---
+[2026-04-15 12:35:01] No project
+[2026-04-15 12:35:11] --- Cycle #18 ---
+[2026-04-15 12:35:11] No project
+[2026-04-15 12:35:21] --- Cycle #19 ---
+[2026-04-15 12:35:21] No project
+[2026-04-15 12:35:31] --- Cycle #20 ---
+[2026-04-15 12:35:31] No project
+[2026-04-15 12:35:41] --- Cycle #21 ---
+[2026-04-15 12:35:41] No project
+[2026-04-15 12:35:51] --- Cycle #22 ---
+[2026-04-15 12:35:51] No project
+[2026-04-15 12:36:01] --- Cycle #23 ---
+[2026-04-15 12:36:02] No project
+[2026-04-15 12:36:12] --- Cycle #24 ---
+[2026-04-15 12:36:12] No project
+[2026-04-15 12:36:22] --- Cycle #25 ---
+[2026-04-15 12:36:22] No project
+[2026-04-15 12:36:32] --- Cycle #26 ---
+[2026-04-15 12:36:32] No project
+[2026-04-15 12:36:42] --- Cycle #27 ---
+[2026-04-15 12:36:42] No project
+[2026-04-15 12:36:52] --- Cycle #28 ---
+[2026-04-15 12:36:52] No project
+[2026-04-15 12:37:02] --- Cycle #29 ---
+[2026-04-15 12:37:02] No project
+[2026-04-15 12:37:12] --- Cycle #30 ---
+[2026-04-15 12:37:12] No project
+[2026-04-15 12:37:22] --- Cycle #31 ---
+[2026-04-15 12:37:22] No project
+[2026-04-15 12:37:32] --- Cycle #32 ---
+[2026-04-15 12:37:32] No project
+[2026-04-15 12:37:42] --- Cycle #33 ---
+[2026-04-15 12:37:42] No project
+[2026-04-15 12:37:52] --- Cycle #34 ---
+[2026-04-15 12:37:52] No project
+[2026-04-15 12:38:02] --- Cycle #35 ---
+[2026-04-15 12:38:02] No project
+[2026-04-15 12:38:12] --- Cycle #36 ---
+[2026-04-15 12:38:12] No project
+[2026-04-15 12:38:22] --- Cycle #37 ---
+[2026-04-15 12:38:22] No project
+[2026-04-15 12:38:32] --- Cycle #38 ---
+[2026-04-15 12:38:32] No project
+[2026-04-15 12:38:42] --- Cycle #39 ---
+[2026-04-15 12:38:42] No project
+[2026-04-15 12:38:52] --- Cycle #40 ---
+[2026-04-15 12:38:52] No project
+[2026-04-15 12:39:02] --- Cycle #41 ---
+[2026-04-15 12:39:02] No project
+[2026-04-15 12:39:12] --- Cycle #42 ---
+[2026-04-15 12:39:12] No project
+[2026-04-15 12:39:22] --- Cycle #43 ---
+[2026-04-15 12:39:22] No project
+[2026-04-15 12:39:32] --- Cycle #44 ---
+[2026-04-15 12:39:32] No project
+[2026-04-15 12:39:42] --- Cycle #45 ---
+[2026-04-15 12:39:42] No project
+[2026-04-15 12:39:52] --- Cycle #46 ---
+[2026-04-15 12:39:52] No project
+[2026-04-15 12:40:02] --- Cycle #47 ---
+[2026-04-15 12:40:02] No project

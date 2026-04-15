@@ -1,7 +1,7 @@
 {
   "name": "geometry_os_infinite_map",
-  "total_cycles": 3,
-  "total_successes": 3,
+  "total_cycles": 5,
+  "total_successes": 5,
   "total_failures": 0,
   "last_n_outcomes": [
     {
@@ -27,12 +27,28 @@
       "outcome": "SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 2 changed",
       "duration_s": 0,
       "model": ""
+    },
+    {
+      "ts": 1776273610.031247,
+      "success": true,
+      "task_title": "Add desert and lava biomes to infinite_map.asm",
+      "outcome": "SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 1 changed",
+      "duration_s": 0,
+      "model": ""
+    },
+    {
+      "ts": 1776274361.3177862,
+      "success": true,
+      "task_title": "Add day/night cycle to infinite_map.asm",
+      "outcome": "SUCCESS (tests stable) | tests: 1116 -> 1116 | files: 1 changed",
+      "duration_s": 0,
+      "model": ""
     }
   ],
   "strategies_tried": {
-    "default": 3
+    "default": 5
   },
-  "last_success_ts": 1776272953.0811112,
+  "last_success_ts": 1776274361.3177888,
   "last_failure_ts": 0.0,
   "consecutive_failures": 0,
   "notes": []

@@ -16,6 +16,7 @@ You need both. Diverge first, then converge.
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -94,7 +95,7 @@ class Explorer:
         self._today_date = time.strftime("%Y-%m-%d")
         self._cooldown_file = MEMORY_DIR / "exploration_cooldowns.json"
         self._last_exploration: dict[str, float] = self._load_cooldowns()
-        self._possibilities_available = self._check_possibilities()
+        self._possibilities_available = self._check_possibilities_available()
 
     def _load_cooldowns(self) -> dict[str, float]:
         """Load exploration cooldowns from disk."""
@@ -111,10 +112,9 @@ class Explorer:
         MEMORY_DIR.mkdir(parents=True, exist_ok=True)
         self._cooldown_file.write_text(json.dumps(self._last_exploration))
 
-    def _check_possibilities(self) -> bool:
+    def _check_possibilities_available(self) -> bool:
         try:
             poss_path = Path.home() / "zion/projects/ai_possibilities/ai_possibilities"
-            import sys
             if str(poss_path) not in sys.path:
                 sys.path.insert(0, str(poss_path))
             from possibilities.explorer import PossibilityExplorer
@@ -122,6 +122,20 @@ class Explorer:
             return True
         except ImportError:
             return False
+
+    def _pick_explore_model(self) -> str:
+        """Use model_choice to pick the best available fast model."""
+        try:
+            mc_path = Path.home() / "zion/projects/model_choice"
+            if str(mc_path) not in sys.path:
+                sys.path.insert(0, str(mc_path))
+            import model_choice
+            provider = model_choice.pick(complexity="fast")
+            if provider:
+                return provider.model
+        except Exception:
+            pass
+        return self.model
 
     def _check_budget(self) -> bool:
         """Check if we have budget remaining for today."""
@@ -191,7 +205,7 @@ class Explorer:
             max_nodes=max_nodes,
             branch_min=branch_min,
             branch_max=branch_max,
-            model=self.model,
+            model=self._pick_explore_model(),
             explore_strategy=strategy,
             temperature=0.9,
         )

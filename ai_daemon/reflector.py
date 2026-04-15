@@ -212,19 +212,29 @@ class Reflector:
             project_state=project_state[:2000] or "(no project state)",
         )
 
-        # Use hermes to reflect
-        from .brain import Brain
-        # Minimal brain call -- just get a response
-        import subprocess
+        # Use model_choice for reflection (fast tier -- it's just self-assessment)
         try:
-            result = subprocess.run(
-                ["hermes", "chat", "-q", prompt, "-Q"],
-                capture_output=True, text=True, timeout=120,
+            mc_path = str(Path.home() / "zion/projects/model_choice")
+            if mc_path not in sys.path:
+                sys.path.insert(0, mc_path)
+            import model_choice
+            response = model_choice.generate(
+                prompt,
+                complexity="fast",  # reflection doesn't need the best model
+                temperature=0.7,
+                max_tokens=2000,
             )
-            response = result.stdout.strip() if result.returncode == 0 else ""
-        except (subprocess.TimeoutExpired, Exception) as e:
-            self.logger.log(f"REFLECTOR: hermes error: {e}")
-            return None
+        except Exception as e:
+            self.logger.log(f"REFLECTOR: model_choice error: {e}, trying hermes")
+            try:
+                result = subprocess.run(
+                    ["hermes", "chat", "-q", prompt, "-Q"],
+                    capture_output=True, text=True, timeout=120,
+                )
+                response = result.stdout.strip() if result.returncode == 0 else ""
+            except (subprocess.TimeoutExpired, Exception) as e2:
+                self.logger.log(f"REFLECTOR: hermes error: {e2}")
+                return None
 
         if not response:
             self.logger.log("REFLECTOR: empty response")

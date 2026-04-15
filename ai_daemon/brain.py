@@ -23,6 +23,15 @@ from .shared import DaemonLogger
 RFL_PATH = Path.home() / "zion/projects/recursive_feedback_loop"
 
 
+def _get_model_choice():
+    """Lazily import model_choice."""
+    mc_path = Path.home() / "zion/projects/model_choice"
+    if str(mc_path) not in sys.path:
+        sys.path.insert(0, str(mc_path))
+    import model_choice
+    return model_choice
+
+
 @dataclass
 class BrainDecision:
     """What the brain decided to do."""
@@ -366,6 +375,23 @@ class Brain:
     # ── Hermes interface ───────────────────────────────────────────────
 
     def _hermes_call(self, prompt: str, timeout: int = 120) -> str | None:
+        """Call an LLM via model_choice with hermes fallback."""
+        # Try model_choice first
+        try:
+            mc = _get_model_choice()
+            result = mc.generate(
+                prompt,
+                complexity="balanced",
+                model=self.model or None,
+                temperature=0.7,
+                max_tokens=4000,
+            )
+            if result and result.strip():
+                return self._clean_output(result.strip())
+        except Exception as e:
+            self.logger.log(f"BRAIN: model_choice error: {e}")
+
+        # Fallback to hermes chat
         cmd = ["hermes", "chat", "-q", prompt, "-Q"]
         if self.model: cmd.extend(["-m", self.model])
         if self.provider: cmd.extend(["--provider", self.provider])
