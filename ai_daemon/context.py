@@ -20,6 +20,7 @@ def assemble_project_context(
     tasks: list[dict] | None = None,
     progress_pct: float = 0.0,
     language: str = "",
+    phase: str = "",
     max_lines: int = 150,
 ) -> str:
     """Build a project state summary for the brain.
@@ -33,6 +34,8 @@ def assemble_project_context(
     parts.append(f"Path: {project_path}")
     parts.append(f"Language: {language or 'unknown'}")
     parts.append(f"Progress: {progress_pct:.0f}%")
+    if phase:
+        parts.append(f"Phase: {phase}")
     parts.append("")
 
     # Task status

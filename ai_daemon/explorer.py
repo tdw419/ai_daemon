@@ -130,7 +130,7 @@ class Explorer:
             if str(mc_path) not in sys.path:
                 sys.path.insert(0, str(mc_path))
             import model_choice
-            provider = model_choice.pick(complexity="fast")
+            provider = model_choice.pick(template="cheap")
             if provider:
                 return provider.model
         except Exception:
@@ -374,7 +374,32 @@ class Explorer:
         return result
 
     def _save_result(self, result: ExplorationResult, project_name: str) -> None:
-        """Save exploration result to disk."""
+        """Save exploration result to DB and disk (dual-write for transition)."""
+        # Primary: save to DB
+        try:
+            from .db import db
+            project = db.get_project(project_name)
+            if project:
+                db.execute(
+                    "INSERT INTO explorations (project_id, trigger_type, seed_question, "
+                    "tree_data, top_ideas, contrarian, wildcards, node_count, depth) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        project['id'],
+                        "explore",
+                        result.seed_question,
+                        json.dumps(result.top_paths),
+                        json.dumps(result.top_ideas),
+                        json.dumps(result.contrarian_ideas),
+                        json.dumps(result.wildcard_ideas),
+                        result.total_nodes,
+                        2,
+                    ),
+                )
+        except Exception as e:
+            self.logger.log(f"EXPLORER: DB save failed: {e}")
+
+        # Backup: save to disk
         EXPLORATIONS_DIR.mkdir(parents=True, exist_ok=True)
 
         # Save the JSON result
@@ -431,9 +456,45 @@ class Explorer:
     def build_exploration_context(self, project_name: str) -> str:
         """Build context from latest exploration for the brain.
 
-        Returns a compact summary the brain can use to make better
-        planning decisions.
+        Tries DB first, falls back to file.
         """
+        # Try DB first
+        try:
+            from .db import db
+            project = db.get_project(project_name)
+            if project:
+                rows = db.execute(
+                    "SELECT seed_question, top_ideas, contrarian, wildcards, node_count "
+                    "FROM explorations WHERE project_id = %s ORDER BY created_at DESC LIMIT 1",
+                    (project['id'],), fetch=True
+                )
+                if rows:
+                    r = rows[0]
+                    lines = [
+                        f"## Previous Exploration Results",
+                        f"Seed: {r.get('seed_question', '?')}",
+                        f"Nodes explored: {r.get('node_count', '?')}",
+                    ]
+                    top_ideas = r.get('top_ideas', [])
+                    if isinstance(top_ideas, str):
+                        import json as _json
+                        top_ideas = _json.loads(top_ideas)
+                    if top_ideas:
+                        lines.append("Top ideas:")
+                        for idea in (top_ideas if isinstance(top_ideas, list) else [])[:5]:
+                            lines.append(f"  - {idea.get('title', '?')} [{idea.get('fertility', '?')}]")
+                    contrarian = r.get('contrarian', [])
+                    if isinstance(contrarian, str):
+                        contrarian = json.loads(contrarian)
+                    if contrarian and isinstance(contrarian, list):
+                        lines.append("Contrarian ideas:")
+                        for idea in contrarian[:3]:
+                            lines.append(f"  - {idea.get('title', '?')}: {idea.get('description', '')[:80]}")
+                    return "\n".join(lines)
+        except Exception:
+            pass
+
+        # Fallback: read from file
         summary_path = EXPLORATIONS_DIR / f"{project_name}_latest.md"
         if not summary_path.exists():
             return ""

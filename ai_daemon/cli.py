@@ -39,6 +39,9 @@ from .watchdog import (
     is_watchdog_running, read_watchdog_pid,
 )
 
+# v2 imports (lazy -- only used when --v2 flag is passed)
+# from .db import db
+
 # ── systemd paths ─────────────────────────────────────────────────────
 
 SYSTEMD_DIR = Path.home() / ".config" / "systemd" / "user"
@@ -77,6 +80,13 @@ WantedBy=default.target
 
 def cmd_start(args: argparse.Namespace) -> int:
     """Start the daemon (with watchdog supervisor)."""
+    # v2 mode: use DaemonV2 directly
+    if getattr(args, 'v2', False):
+        from .daemon_v2 import DaemonV2
+        daemon = DaemonV2()
+        daemon.start()
+        return 0
+
     wd = Watchdog()
     wd.start(
         foreground=args.fg,
@@ -398,6 +408,42 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_migrate(args: argparse.Namespace) -> int:
+    """Run database migrations for v2."""
+    from .db import db
+    db.migrate()
+    print("Database migration complete.")
+    return 0
+
+
+def cmd_phase(args: argparse.Namespace) -> int:
+    """Show or set project phase (v2)."""
+    from .db import db
+    project = db.get_project(args.name)
+    if not project:
+        print(f"Project '{args.name}' not found.")
+        return 1
+
+    if args.set:
+        valid = {"onboard", "plan", "execute", "review", "complete"}
+        if args.set not in valid:
+            print(f"Invalid phase '{args.set}'. Valid: {', '.join(sorted(valid))}")
+            return 1
+        db.upsert_project(args.name, project['path'], phase=args.set)
+        print(f"Phase for '{args.name}' set to: {args.set}")
+    else:
+        memory = db.get_project_memory(project['id'])
+        total = project.get('total_tasks', 0) or 0
+        done = project.get('done_tasks', 0) or 0
+        consec = memory.get('consecutive_failures', 0) if memory else 0
+        print(f"  Project:  {args.name}")
+        print(f"  Phase:    {project.get('phase', 'unknown')}")
+        print(f"  Status:   {project.get('status', 'unknown')}")
+        print(f"  Progress: {done}/{total} tasks")
+        print(f"  Failures: {consec} consecutive")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ai_daemon",
@@ -413,6 +459,7 @@ def main(argv: list[str] | None = None) -> int:
     p_start.add_argument("--brain-model", type=str, default="", help="Model for brain (e.g. zai/glm-5.1)")
     p_start.add_argument("--brain-provider", type=str, default="", help="Provider for brain")
     p_start.add_argument("--rfl-iterations", type=int, default=3, help="RFL iterations for deep thinking")
+    p_start.add_argument("--v2", action="store_true", help="Use DaemonV2 (Postgres-backed)")
 
     # stop
     sub.add_parser("stop", help="Stop daemon + watchdog")
@@ -453,6 +500,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("uninstall", help="Remove systemd user service")
 
+    # v2 commands
+    sub.add_parser("migrate", help="Run database migrations (v2)")
+
+    p_phase = sub.add_parser("phase", help="Show or set project phase (v2)")
+    p_phase.add_argument("name", type=str, help="Project name")
+    p_phase.add_argument("--set", type=str, default="", help="Set phase to this value")
+
     # Internal commands (not shown in help)
     p_wd = sub.add_parser("_watchdog_bg", help=argparse.SUPPRESS)
 
@@ -475,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
         "install": cmd_install,
         "uninstall": cmd_uninstall,
         "_watchdog_bg": cmd__watchdog_bg,
+        "migrate": cmd_migrate,
+        "phase": cmd_phase,
     }
 
     handler = commands.get(args.command)

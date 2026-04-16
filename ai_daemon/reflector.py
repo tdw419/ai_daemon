@@ -127,11 +127,43 @@ class Reflector:
         self._last_reflection: dict[str, float] = {}  # project -> cycle_number
 
     def load(self) -> None:
+        """Load reflections from DB if available, else from file."""
+        self.reflections = []
+        
+        # Try DB first
+        try:
+            from .db import db
+            rows = db.execute(
+                "SELECT r.*, p.name as project_name FROM reflections r "
+                "JOIN projects p ON p.id = r.project_id "
+                "ORDER BY r.created_at DESC LIMIT 100",
+                fetch=True
+            ) or []
+            for r in rows:
+                self.reflections.append(Reflection(
+                    ts=r.get("created_at", time.time()) if isinstance(r.get("created_at"), float) else time.time(),
+                    project=r.get("project_name", ""),
+                    progress=r.get("progress", ""),
+                    approach_quality=r.get("approach_quality", ""),
+                    failure_pattern=r.get("failure_pattern", ""),
+                    recommendation=r.get("recommendation", ""),
+                    recommendation_detail=r.get("detail", ""),
+                    confidence=0.5,
+                    should_pause=r.get("should_pause", False),
+                    reflections="",
+                    cycle_number=r.get("cycle_number", 0),
+                ))
+            if rows:
+                self.logger.log(f"REFLECTOR: loaded {len(rows)} reflections from DB")
+                return
+        except Exception:
+            pass  # DB not available, try file
+
+        # Fallback: load from file
         if not REFLECTIONS_JSON.exists():
             return
         try:
             data = json.loads(REFLECTIONS_JSON.read_text())
-            self.reflections = []
             for r in data:
                 self.reflections.append(Reflection(
                     ts=r.get("ts", 0),
@@ -146,21 +178,49 @@ class Reflector:
                     reflections=r.get("reflections", ""),
                     cycle_number=r.get("cycle_number", 0),
                 ))
-            self.logger.log(f"REFLECTOR: loaded {len(self.reflections)} past reflections")
+            self.logger.log(f"REFLECTOR: loaded {len(self.reflections)} past reflections from file")
         except Exception as e:
             self.logger.log(f"REFLECTOR: failed to load: {e}")
 
     def save(self) -> None:
+        """Save reflections to DB (primary) and file (backup)."""
+        if not self.reflections:
+            return
+
+        latest = self.reflections[-1]
+
+        # Primary: save to DB
+        try:
+            from .db import db
+            project = db.get_project(latest.project)
+            if project:
+                db.execute(
+                    "INSERT INTO reflections (project_id, progress, approach_quality, failure_pattern, "
+                    "recommendation, should_pause, detail, cycle_number) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        project['id'],
+                        latest.progress,
+                        latest.approach_quality,
+                        latest.failure_pattern,
+                        latest.recommendation,
+                        latest.should_pause,
+                        f"{latest.recommendation_detail} -- {latest.reflections}",
+                        latest.cycle_number,
+                    ),
+                )
+        except Exception as e:
+            self.logger.log(f"REFLECTOR: DB save failed: {e}")
+
+        # Backup: save to file (for backwards compat and human readability)
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         (DATA_DIR / "memory").mkdir(parents=True, exist_ok=True)
 
-        # Save JSON
         REFLECTIONS_JSON.write_text(json.dumps(
-            [r.to_dict() for r in self.reflections[-50:]],  # keep last 50
+            [r.to_dict() for r in self.reflections[-50:]],
             indent=2, default=str,
         ))
 
-        # Save human-readable markdown
         lines = ["# Daemon Self-Reflections\n"]
         for r in reversed(self.reflections[-20:]):
             ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(r.ts))
@@ -220,7 +280,7 @@ class Reflector:
             import model_choice
             response = model_choice.generate(
                 prompt,
-                complexity="fast",  # reflection doesn't need the best model
+                template="cheap",
                 temperature=0.7,
                 max_tokens=2000,
             )

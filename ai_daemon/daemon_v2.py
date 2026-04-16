@@ -128,6 +128,7 @@ class DaemonV2:
         self.brain = Brain(self.dlog)
         self.notifier = Notifier(self.dlog)
         self.reflector = Reflector(self.dlog)
+        self.reflector.load()  # load persisted reflections + _last_reflection state
         self.explorer = Explorer(self.dlog)
         self.watchdog = Watchdog() if Watchdog else None
 
@@ -179,7 +180,8 @@ class DaemonV2:
 
         current_phase = Phase(project['phase'])
 
-        # Calculate phase cycles
+        # Calculate phase cycles BEFORE updating daemon_state so we compare
+        # against the PREVIOUS cycle's state
         daemon_state = db.execute("SELECT current_project_id, current_phase FROM daemon_state WHERE id = 1", fetch=True)[0]
         if daemon_state['current_project_id'] == project_id and daemon_state['current_phase'] == current_phase.value:
             phase_cycles = memory.get('total_cycles', 0) + 1
@@ -381,11 +383,12 @@ class DaemonV2:
         self.dlog.log(f"EXEC: {name} task={task_title} attempt={attempt_count}")
         write_heartbeat("executing", project=name, task_id=task_id)
 
-        # Check attempt exhaustion
+        # Check attempt exhaustion (claim_next_task already incremented attempt_count,
+        # so a task with attempt_count > max_attempts has used all its chances)
         max_attempts = MAX_ATTEMPTS
-        if attempt_count >= max_attempts:
+        if attempt_count > max_attempts:
             self.dlog.log(f"EXEC: task {task_id} exhausted ({attempt_count} attempts), skipping")
-            db.update_task_status(task_id, "failed", f"Skipped after {attempt_count} attempts")
+            db.update_task_status(task_id, "failed", f"Exhausted after {attempt_count - 1} execution attempts")
             return
 
         # --- Build full context ---
@@ -518,6 +521,7 @@ class DaemonV2:
             db.update_task_status(task_id, "done", exec_summary[:500])
         else:
             # Reset to pending for retry (attempt_count was already incremented by claim_next_task)
+            # Use raw SQL to avoid incrementing failed_tasks counter (it's a retry, not a final failure)
             if attempt_count < max_attempts:
                 db.execute("UPDATE tasks SET status = 'pending', claimed_at = NULL, claimed_by = NULL WHERE id = %s", (task_id,))
             else:
@@ -528,11 +532,10 @@ class DaemonV2:
             "project_id": pid,
             "task_id": task_id,
             "success": success,
-            "duration_s": time.time() - start_time,
+            "duration_s": duration,
             "model_used": model,
             "strategy": "brain_think_hermes_exec",
             "attempt_number": attempt_count,
-            "task_title": task_title,
         }
         db.record_outcome(outcome_data)
 
@@ -546,20 +549,24 @@ class DaemonV2:
             "ts": time.time(),
         }
         try:
+            # Prepend new outcome, then trim to last 20
             db.execute(
                 "UPDATE project_memory SET "
                 "recent_outcomes = jsonb_build_array(%s::jsonb) || recent_outcomes "
                 "WHERE project_id = %s",
                 (json.dumps(outcome_summary), pid),
             )
-            # Trim to last 20 entries
+            # Trim: use a subquery that reads the CURRENT value before trimming
             db.execute(
-                "UPDATE project_memory SET "
-                "recent_outcomes = (SELECT jsonb_agg(elem) "
-                "FROM jsonb_array_elements(recent_outcomes) WITH ORDINALITY AS t(elem, ord) "
-                "WHERE ord <= 20) "
-                "WHERE project_id = %s",
-                (pid,),
+                "UPDATE project_memory pm SET "
+                "recent_outcomes = trimmed.arr "
+                "FROM ("
+                "  SELECT jsonb_agg(elem) AS arr "
+                "  FROM project_memory, jsonb_array_elements(recent_outcomes) WITH ORDINALITY AS t(elem, ord) "
+                "  WHERE project_id = %s AND ord <= 20"
+                ") trimmed "
+                "WHERE pm.project_id = %s",
+                (pid, pid),
             )
         except Exception as e:
             self.dlog.log(f"EXEC: failed to update recent_outcomes: {e}")
@@ -607,10 +614,12 @@ class DaemonV2:
 
         memory_context = memory.get('notes', '') if memory else ''
 
-        # Run reflection
+        # Run reflection -- use total_successes (cumulative, never resets on phase change)
+        # instead of total_cycles (which resets to 0 on phase transitions)
+        total_successes = memory.get('total_successes', 0) if memory else 0
         total_cycles = memory.get('total_cycles', 0) if memory else 0
-        if not self.reflector.should_reflect(name, total_cycles):
-            self.dlog.log(f"REVIEW: not time to reflect yet (cycle {total_cycles})")
+        if not self.reflector.should_reflect(name, total_successes):
+            self.dlog.log(f"REVIEW: not time to reflect yet (successes={total_successes})")
             # Still store a lightweight marker so the phase system can progress
             return
 
@@ -619,39 +628,20 @@ class DaemonV2:
             outcomes=recent_outcomes or [],
             memory_context=memory_context or "(no memory context)",
             project_state=project_state[:2000],
-            cycle_number=total_cycles,
+            cycle_number=total_successes,
         )
 
         if not reflection:
             self.dlog.log(f"REVIEW: reflection returned None")
             return
 
-        # Map reflection string fields to DB types
-        progress_map = {"forward": 1.0, "thrashing": 0.3, "stalled": 0.1, "regressing": 0.0}
-        quality_map = {"effective": 1.0, "marginal": 0.5, "ineffective": 0.0}
-        progress_val = progress_map.get(reflection.progress, 0.5)
-        quality_val = quality_map.get(reflection.approach_quality, 0.5)
-
-        # Store reflection in DB
-        db.execute(
-            "INSERT INTO reflections (project_id, progress, approach_quality, failure_pattern, recommendation, should_pause, detail, cycle_number) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (
-                pid,
-                progress_val,
-                quality_val,
-                reflection.failure_pattern,
-                reflection.recommendation,
-                reflection.should_pause,
-                f"{reflection.recommendation_detail} -- {reflection.reflections}",
-                total_cycles,
-            ),
-        )
+        # Store reflection in memory notes (reflector.save() handles DB insert)
+        self.reflector.save()
 
         # Also update project_memory notes with reflection insight
         db.execute(
             "UPDATE project_memory SET notes = COALESCE(notes, '') || %s WHERE project_id = %s",
-            (f"\n[Reflection #{total_cycles}] {reflection.recommendation}: {reflection.recommendation_detail}", pid),
+            (f"\n[Reflection #{total_successes}] {reflection.recommendation}: {reflection.recommendation_detail}", pid),
         )
 
         self.dlog.log(
@@ -736,7 +726,7 @@ class DaemonV2:
             pass  # Not a git repo, that's fine
 
         # Step 1: Run hermes chat in project directory
-        cmd = ["hermes", "chat", "-q", prompt, "-Q", "-t", ""]
+        cmd = ["hermes", "chat", "-q", prompt, "-Q"]
         if model:
             cmd.extend(["-m", model])
 
