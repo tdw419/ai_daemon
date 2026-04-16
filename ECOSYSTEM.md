@@ -361,3 +361,190 @@ When the backlog is empty, the daemon doesn't just spin idle forever:
 6. Only scans once per 10 minutes to avoid burning LLM budget
 
 This means the daemon can be left alone and it will find its own work, plan it, and do it.
+
+## Implementation Architecture
+
+Designed via 4-iteration RFL deep-think (data/rfl_workflow/, ~22 min, 21K tokens). The RFL read every source file and corrected its own assumptions across iterations.
+
+### Where Phase Lives
+
+Phase is stored in `autodev/models.py` as part of `ProjectEntry`, persisted via `projects.yaml`:
+
+```python
+# In autodev/models.py -- add to ProjectEntry
+class ProjectPhase(str, Enum):
+    ONBOARD = "onboard"
+    PLAN = "plan"
+    EXECUTE = "execute"
+    REVIEW = "review"
+    COMPLETE = "complete"
+
+@dataclass
+class ProjectEntry:
+    ...existing fields...
+    phase: str = "onboard"              # ProjectPhase value
+    phase_entered_at: float = 0.0       # timestamp when entered
+    phase_cycles: int = 0               # cycles spent in current phase
+```
+
+Phase lives in the registry (not daemon memory) because:
+- The registry already handles persistence (projects.yaml)
+- CLI tools (`ai_daemon status`) can show phase
+- No new storage layer needed
+- `from_dict()` already filters unknown fields, so old YAML entries get safe defaults
+
+### Phase Dispatch in _run_cycle
+
+The current 300-line monolith in `_run_cycle()` becomes a dispatcher + four phase methods:
+
+```python
+def _run_cycle(self) -> bool:
+    # ... stuck check, project pickup, language detect (unchanged) ...
+
+    # Phase dispatch (replaces flat if/else tree)
+    phase = ProjectPhase(project.phase)
+    if phase == ProjectPhase.ONBOARD:
+        result = self._phase_onboard(project, reg, project_path)
+    elif phase == ProjectPhase.PLAN:
+        result = self._phase_plan(project, reg, project_path)
+    elif phase == ProjectPhase.EXECUTE:
+        result = self._phase_execute(project, reg, project_path)
+    elif phase == ProjectPhase.REVIEW:
+        result = self._phase_review(project, reg, project_path)
+
+    # Post-cycle phase check
+    project.phase_cycles += 1
+    self._check_phase_transition(project, reg)
+    reg.update_project(project)
+    return result
+```
+
+Each phase method owns its context assembly, brain call, and outcome handling.
+
+### Phase Transition Logic (phases.py)
+
+Pure function. No side effects. No I/O. The daemon calls `next_phase()` after each cycle:
+
+```python
+def next_phase(project, memory=None, reflection=None) -> ProjectPhase:
+    # ONBOARD → PLAN
+    #   - .ai_daemon/learnings.md exists with 10+ lines
+    #   - OR: phase_cycles >= 2 (don't over-onboard)
+    #   - OR: project has prior memory (already known)
+
+    # PLAN → EXECUTE
+    #   - project.tasks has pending items
+
+    # PLAN → COMPLETE
+    #   - phase_cycles >= 3 and still no tasks (nothing to do here)
+
+    # EXECUTE → REVIEW
+    #   - progress_pct >= 80%
+    #   - OR: consecutive_failures >= 3
+    #   - OR: phase_cycles >= 20
+
+    # REVIEW → EXECUTE
+    #   - reflection says continue/adjust_decomposition/reorder
+
+    # REVIEW → PLAN
+    #   - reflection says replan (wipe pending, regenerate)
+
+    # REVIEW → COMPLETE
+    #   - progress >= 95% and no failing tasks
+```
+
+### No Multi-Step Sub-States Per Task
+
+The RFL explicitly argued against ANALYZING → DESIGNING → IMPLEMENTING → TESTING as separate daemon cycles:
+
+1. **5x LLM cost** per task for marginal benefit
+2. The executor (hermes chat) already iterates internally
+3. More complexity in the main loop for no measurable gain
+
+Instead, the brain's `BrainDecision` gets two new fields:
+- `analysis`: what the brain found in the code
+- `approach`: how it plans to tackle the task
+
+These are captured in the executor prompt as a single consolidated pass. Lightweight version of sub-states without the cost.
+
+### BrainDecision Changes
+
+```python
+@dataclass
+class BrainDecision:
+    action: str
+    task_title: str = ""
+    task_description: str = ""
+    task_prompt: str = ""
+    analysis: str = ""     # NEW: what the brain found
+    approach: str = ""     # NEW: how it plans to tackle
+    reasoning: str = ""
+    confidence: float = 0.0
+    model_suggestion: str = ""
+    skills: list[str] = field(default_factory=list)
+```
+
+### Execution Playbook (WORKFLOW.md)
+
+A document at `~/.config/ai_daemon/WORKFLOW.md` the brain reads at startup. Injected two ways:
+1. Into `memory.build_brain_context()` -- always in context string (fallback path)
+2. As `{{workflow}}` template variable in daemon-decide and daemon-plan RFL templates
+
+Content covers:
+- **Before touching code**: read learnings.md, read target files, check recent git log
+- **Test strategy**: run before + after, write tests first for untested areas
+- **When to explore vs converge**: explore in ONBOARD/PLAN, converge in EXECUTE
+- **Failure handling**: 1 fail = retry, 2 = decompose, 3 = change approach, 5 = escalate
+- **Quality gates**: tests pass, no regressions, compiles clean, edge cases handled
+- **Per-language notes**: Rust (cargo check before test), Python (pytest -x), etc
+
+### Migration Strategy (Zero Downtime)
+
+1. Add new fields with safe defaults (`phase="onboard"`)
+2. `ProjectEntry.from_dict()` already filters unknown fields -- old YAML entries load fine
+3. ONBOARD phase checks for existing `.ai_daemon/learnings.md` and existing memory -- skips ahead if found
+4. Existing projects with history automatically: ONBOARD → PLAN → EXECUTE on their first cycle
+5. No migration script needed
+
+### Stuck Escalation + Phase Integration
+
+The existing stuck detection in memory.py stays unchanged. The phase system reads its output:
+
+| Stuck Level | Phase Effect |
+|-------------|-------------|
+| 0 (normal) | EXECUTE runs normally |
+| 1 (cautious) | Brain context gets task_size="small" hint |
+| 2 (decompose) | Triggers early REVIEW via consecutive_failures >= 3 |
+| 3 (ask_human) | REVIEW phase triggers pause + notification |
+
+Two systems, one reads the other. The phase system doesn't replace stuck detection -- it consumes it.
+
+### Inbox Phase Interactions
+
+New projects via inbox start in ONBOARD automatically (the default). But:
+- Projects with `auto_tasks` (from proactive scan) skip to PLAN (still read the codebase, but don't blind-execute)
+- New inbox type `set_phase` allows human override: drop a JSON file to force a project's phase
+
+### Files to Change
+
+| File | Action | Lines |
+|------|--------|-------|
+| `autodev/models.py` | Add ProjectPhase + 3 fields to ProjectEntry | +15 |
+| `ai_daemon/phases.py` | NEW: next_phase() pure function | +80 |
+| `ai_daemon/workflow.py` | NEW: TaskExecution dataclass, load_playbook() | +50 |
+| `ai_daemon/daemon.py` | Rewrite _run_cycle into dispatcher + 4 phase methods | ~-300 +400 |
+| `ai_daemon/brain.py` | Add analysis/approach, playbook loading, template params | +25 |
+| `ai_daemon/memory.py` | Add playbook injection to build_brain_context | +8 |
+| `ai_daemon/context.py` | Add phase info to context output | +5 |
+| RFL templates | Add {{workflow}}, analysis/approach fields | +15 |
+| `~/.config/ai_daemon/WORKFLOW.md` | NEW: playbook document | +80 |
+
+Net new code: ~200 lines. daemon.py stays roughly same total but organized into 6 clear methods instead of 1 monolith.
+
+### What This Design Explicitly Does NOT Do
+
+1. **No multi-step sub-phases per task** -- the executor already iterates
+2. **No new persistence layer** -- phase lives in projects.yaml
+3. **No changes to TaskStatus** -- that enum is shared with all autodev users
+4. **No breaking changes** -- from_dict handles migration, old entries get safe defaults
+5. **No notifier.notify()** -- it doesn't exist yet, need to add a 3-line generic method to notifier.py
