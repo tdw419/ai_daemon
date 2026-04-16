@@ -69,6 +69,9 @@ class DaemonStats:
             self._pause_started_at = 0
 
     @property
+    def uptime_h(self) -> float: return self.uptime_s / 3600.0
+
+    @property
     def uptime_s(self) -> float: return time.time() - self.started_at
     @property
     def active_time_s(self) -> float: return self.uptime_s - self.total_paused_time
