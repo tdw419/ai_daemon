@@ -65,10 +65,17 @@ def is_running() -> bool:
     if pid is None: return False
     try:
         os.kill(pid, 0)
-        return True
     except (ProcessLookupError, PermissionError):
         remove_pid()
         return False
+    # kill(pid, 0) succeeds for zombies too -- check /proc
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().split()[2]
+        if state in ("Z",):
+            return False
+    except (FileNotFoundError, IndexError):
+        pass
+    return True
 
 # ── Pause ──────────────────────────────────────────────────────────────
 

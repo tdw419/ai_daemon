@@ -2,8 +2,8 @@
 AI Daemon CLI -- control the always-running builder.
 
 Commands:
-    ai_daemon start [--fg]       Start the daemon
-    ai_daemon stop               Stop the daemon
+    ai_daemon start [--fg]       Start the daemon (with watchdog supervisor)
+    ai_daemon stop               Stop daemon + watchdog
     ai_daemon restart            Restart the daemon
     ai_daemon status             Show current status
     ai_daemon pause              Pause (finish current task, then idle)
@@ -11,13 +11,18 @@ Commands:
     ai_daemon log [N]            Show last N log lines
     ai_daemon inbox              Show inbox status
     ai_daemon add-project NAME   Add project to inbox
-    ai_daemon monitor            Start watchdog monitor
+    ai_daemon monitor            Start watchdog monitor (legacy standalone)
+    ai_daemon install            Install systemd user service
+    ai_daemon uninstall          Remove systemd user service
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -29,11 +34,49 @@ from .shared import (
     is_running, read_pid,
     do_pause, do_resume,
 )
-from .watchdog import Watchdog
+from .watchdog import (
+    Watchdog, WATCHDOG_PID_FILE,
+    is_watchdog_running, read_watchdog_pid,
+)
+
+# ── systemd paths ─────────────────────────────────────────────────────
+
+SYSTEMD_DIR = Path.home() / ".config" / "systemd" / "user"
+SERVICE_NAME = "ai_daemon.service"
+SERVICE_FILE = SYSTEMD_DIR / SERVICE_NAME
+
+
+def _make_service_unit() -> str:
+    """Generate systemd user service unit file content."""
+    python = sys.executable
+    workdir = Path.home() / "zion" / "projects" / "ai_daemon"
+    return f"""[Unit]
+Description=AI Daemon - Always-running autonomous builder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+ExecStart={python} -m ai_daemon start
+ExecStop={python} -m ai_daemon stop
+WorkingDirectory={workdir}
+Restart=on-failure
+RestartSec=30
+
+# Watchdog handles daemon restarts; systemd just keeps watchdog alive
+PIDFile={DATA_DIR}/watchdog.pid
+
+# Environment
+Environment=PATH={os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}
+Environment=HOME={Path.home()}
+
+[Install]
+WantedBy=default.target
+"""
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    """Start the daemon."""
+    """Start the daemon (with watchdog supervisor)."""
     wd = Watchdog()
     wd.start(
         foreground=args.fg,
@@ -47,19 +90,84 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    """Stop the daemon."""
-    from .daemon import Daemon
-    daemon = Daemon()
-    daemon.stop()
-    return 0
+    """Stop daemon + watchdog."""
+    stopped_something = False
+
+    # Stop the daemon first
+    if is_running():
+        pid = read_pid()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                print(f"Sent SIGTERM to daemon (PID {pid})")
+                for _ in range(30):
+                    time.sleep(0.5)
+                    if not is_running():
+                        break
+                else:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                print("Daemon stopped")
+                stopped_something = True
+            except ProcessLookupError:
+                print("Daemon already stopped")
+    else:
+        print("Daemon not running")
+
+    # Stop the watchdog
+    if is_watchdog_running():
+        wpid = read_watchdog_pid()
+        if wpid:
+            try:
+                os.kill(wpid, signal.SIGTERM)
+                print(f"Sent SIGTERM to watchdog (PID {wpid})")
+                for _ in range(10):
+                    time.sleep(0.3)
+                    if not is_watchdog_running():
+                        break
+                else:
+                    try:
+                        os.kill(wpid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                print("Watchdog stopped")
+                stopped_something = True
+            except ProcessLookupError:
+                print("Watchdog already stopped")
+    else:
+        print("Watchdog not running")
+
+    # Clean up stale PID files
+    from .shared import remove_pid
+    if not is_running():
+        remove_pid()
+    try:
+        WATCHDOG_PID_FILE.unlink()
+    except FileNotFoundError:
+        pass
+
+    return 0 if stopped_something else 1
 
 
 def cmd_restart(args: argparse.Namespace) -> int:
     """Restart the daemon."""
+    # Stop everything
     from .daemon import Daemon
     daemon = Daemon()
     daemon.stop()
     time.sleep(2)
+    # Also kill watchdog
+    if is_watchdog_running():
+        wpid = read_watchdog_pid()
+        if wpid:
+            try:
+                os.kill(wpid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        time.sleep(1)
+    # Start fresh
     wd = Watchdog()
     wd.start(cycle_delay=args.delay)
     return 0
@@ -68,6 +176,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     """Show daemon status."""
     pid = read_pid()
+    wpid = read_watchdog_pid()
 
     # Read heartbeat
     hb = {}
@@ -84,26 +193,33 @@ def cmd_status(args: argparse.Namespace) -> int:
         pass
 
     if args.json:
-        print(json.dumps({"pid": pid, "heartbeat": hb, "status": st}, indent=2))
+        print(json.dumps({
+            "pid": pid, "watchdog_pid": wpid,
+            "heartbeat": hb, "status": st,
+        }, indent=2))
         return 0
 
     # ASCII status display
     running = is_running()
+    watchdog_ok = is_watchdog_running()
     status_str = "RUNNING" if running else "STOPPED"
+    wd_str = "RUNNING" if watchdog_ok else "STOPPED"
     phase = hb.get("phase", "unknown")
     updated = hb.get("updated_at_iso", "?")
 
     print(f"  AI DAEMON STATUS")
     print(f"  {'=' * 40}")
-    print(f"  State:    {status_str}")
-    print(f"  PID:      {pid or 'none'}")
-    print(f"  Phase:    {phase}")
-    print(f"  Updated:  {updated}")
+    print(f"  Daemon:    {status_str}")
+    print(f"  Watchdog:  {wd_str}")
+    print(f"  PID:       {pid or 'none'}")
+    print(f"  WD PID:    {wpid or 'none'}")
+    print(f"  Phase:     {phase}")
+    print(f"  Updated:   {updated}")
 
     if running and "updated_at" in hb:
         age = time.time() - hb["updated_at"]
         if age > 300 and phase != "paused":
-            print(f"  WARNING:  heartbeat {age:.0f}s old (may be hung)")
+            print(f"  WARNING:   heartbeat {age:.0f}s old (may be hung)")
 
     stats = st.get("stats", st)
     if stats:
@@ -204,9 +320,85 @@ def _add_project_to_inbox(args: argparse.Namespace) -> int:
 
 
 def cmd_monitor(args: argparse.Namespace) -> int:
-    """Start watchdog monitor."""
+    """Start watchdog monitor (legacy standalone)."""
     wd = Watchdog()
     wd.monitor()
+    return 0
+
+
+def cmd__watchdog_bg(args: argparse.Namespace) -> int:
+    """Internal: run as background watchdog supervisor."""
+    wd = Watchdog()
+    wd.run_background_supervisor()
+    return 0
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    """Install systemd user service."""
+    SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
+
+    unit_content = _make_service_unit()
+    SERVICE_FILE.write_text(unit_content)
+    print(f"Written {SERVICE_FILE}")
+
+    # Reload systemd
+    result = subprocess.run(
+        ["systemctl", "--user", "daemon-reload"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        print(f"daemon-reload failed: {result.stderr}")
+        return 1
+
+    if args.enable:
+        result = subprocess.run(
+            ["systemctl", "--user", "enable", SERVICE_NAME],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            print(f"enable failed: {result.stderr}")
+            return 1
+        print("Service enabled (will start on boot)")
+
+    if args.start:
+        result = subprocess.run(
+            ["systemctl", "--user", "start", SERVICE_NAME],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            print(f"start failed: {result.stderr}")
+            return 1
+        print("Service started")
+    else:
+        print(f"To start now:  systemctl --user start {SERVICE_NAME}")
+    print(f"To enable boot: systemctl --user enable {SERVICE_NAME}")
+    print(f"To check:       systemctl --user status {SERVICE_NAME}")
+    return 0
+
+
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    """Remove systemd user service."""
+    # Stop if running
+    subprocess.run(
+        ["systemctl", "--user", "stop", SERVICE_NAME],
+        capture_output=True, text=True,
+    )
+    subprocess.run(
+        ["systemctl", "--user", "disable", SERVICE_NAME],
+        capture_output=True, text=True,
+    )
+
+    try:
+        SERVICE_FILE.unlink()
+        print(f"Removed {SERVICE_FILE}")
+    except FileNotFoundError:
+        print("Service file not found (already removed)")
+
+    subprocess.run(
+        ["systemctl", "--user", "daemon-reload"],
+        capture_output=True, text=True,
+    )
+    print("Service uninstalled")
     return 0
 
 
@@ -218,8 +410,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", help="Commands")
 
     # start
-    p_start = sub.add_parser("start", help="Start the daemon")
-    p_start.add_argument("--fg", action="store_true", help="Run in foreground")
+    p_start = sub.add_parser("start", help="Start the daemon (with watchdog)")
+    p_start.add_argument("--fg", action="store_true", help="Run in foreground (no watchdog)")
     p_start.add_argument("--delay", type=float, default=10.0, help="Cycle delay (seconds)")
     p_start.add_argument("--crash-cooldown", type=float, default=60.0, help="Crash cooldown (seconds)")
     p_start.add_argument("--brain-model", type=str, default="", help="Model for brain (e.g. zai/glm-5.1)")
@@ -227,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     p_start.add_argument("--rfl-iterations", type=int, default=3, help="RFL iterations for deep thinking")
 
     # stop
-    sub.add_parser("stop", help="Stop the daemon")
+    sub.add_parser("stop", help="Stop daemon + watchdog")
 
     # restart
     p_restart = sub.add_parser("restart", help="Restart the daemon")
@@ -256,7 +448,17 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument("--priority", type=int, default=5)
 
     # monitor
-    sub.add_parser("monitor", help="Start watchdog monitor")
+    sub.add_parser("monitor", help="Start watchdog monitor (legacy standalone)")
+
+    # install / uninstall
+    p_install = sub.add_parser("install", help="Install systemd user service")
+    p_install.add_argument("--enable", action="store_true", help="Enable (start on boot)")
+    p_install.add_argument("--start", action="store_true", help="Start service now")
+
+    sub.add_parser("uninstall", help="Remove systemd user service")
+
+    # Internal commands (not shown in help)
+    p_wd = sub.add_parser("_watchdog_bg", help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
 
@@ -274,6 +476,9 @@ def main(argv: list[str] | None = None) -> int:
         "log": cmd_log,
         "inbox": cmd_inbox,
         "monitor": cmd_monitor,
+        "install": cmd_install,
+        "uninstall": cmd_uninstall,
+        "_watchdog_bg": cmd__watchdog_bg,
     }
 
     handler = commands.get(args.command)

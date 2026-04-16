@@ -44,12 +44,31 @@ HEARTBEAT_STALE_S = 300  # 5 minutes
 CHECK_INTERVAL_S = 30
 
 
+def is_watchdog_running() -> bool:
+    """Check if watchdog process is alive."""
+    pid = read_watchdog_pid()
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def read_watchdog_pid() -> int | None:
+    try:
+        return int(WATCHDOG_PID_FILE.read_text().strip())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
 class Watchdog:
     """Supervises the daemon process.
 
     Two modes:
-      1. Fork mode: watchdog forks, daemon runs in child process, watchdog monitors
-      2. Exec mode: watchdog uses subprocess to start daemon, monitors via heartbeat
+      1. Foreground: daemon runs in current process (for debugging)
+      2. Background: watchdog forks to background, starts daemon, monitors it
     """
 
     def __init__(self) -> None:
@@ -59,7 +78,8 @@ class Watchdog:
         """Start the daemon.
 
         If foreground=True, run in the current process (for debugging).
-        Otherwise, fork to background.
+        Otherwise, fork a watchdog background process that starts and
+        monitors the daemon.
         """
         if is_running():
             pid = read_pid()
@@ -69,7 +89,7 @@ class Watchdog:
         if foreground:
             self._run_foreground(**daemon_kwargs)
         else:
-            self._run_background(**daemon_kwargs)
+            self._fork_watchdog(**daemon_kwargs)
 
     def _run_foreground(self, **kwargs: Any) -> None:
         """Run daemon in foreground -- blocks, logs to stdout."""
@@ -87,17 +107,28 @@ class Watchdog:
             print("\nShutting down...")
             daemon._running = False
 
-    def _run_background(self, **kwargs: Any) -> None:
-        """Start daemon as a background process via subprocess."""
+    def _fork_watchdog(self, **kwargs: Any) -> None:
+        """Fork a background watchdog process that starts and monitors the daemon.
+
+        The watchdog process:
+          1. Writes its PID
+          2. Starts the daemon subprocess
+          3. Enters monitor loop (checks heartbeat, restarts if needed)
+        """
         DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Build command -- run daemon in foreground mode as subprocess
+        if is_watchdog_running():
+            wpid = read_watchdog_pid()
+            print(f"Watchdog already running (PID {wpid})")
+            return
+
+        # Build the command to run watchdog+monitor in a single subprocess
+        # We pass kwargs via env vars to the child process
         cmd = [
             sys.executable, "-m", DAEMON_MODULE,
-            "start", "--fg",
+            "_watchdog_bg",  # internal command
         ]
 
-        # Pass kwargs as env vars
         env = os.environ.copy()
         env["AI_DAEMON_CYCLE_DELAY"] = str(kwargs.get("cycle_delay", 10.0))
         env["AI_DAEMON_CRASH_COOLDOWN"] = str(kwargs.get("crash_cooldown", 60.0))
@@ -112,47 +143,57 @@ class Watchdog:
         if kwargs.get("rfl_iterations"):
             env["AI_DAEMON_RFL_ITERATIONS"] = str(kwargs["rfl_iterations"])
 
-        # Launch
-        log_fh = open(DATA_DIR / "stdout.log", "a")
-        err_fh = open(DATA_DIR / "stderr.log", "a")
+        log_fh = open(DATA_DIR / "watchdog_stdout.log", "a")
+        err_fh = open(DATA_DIR / "watchdog_stderr.log", "a")
 
         proc = subprocess.Popen(
             cmd,
             stdout=log_fh,
             stderr=err_fh,
             env=env,
-            start_new_session=True,  # detach from terminal
+            start_new_session=True,
         )
 
-        # Wait a moment and verify it started
-        time.sleep(2)
+        time.sleep(1)
         if proc.poll() is not None:
-            print(f"Daemon failed to start (exit code {proc.returncode})")
-            print(f"Check {DATA_DIR}/stderr.log for details")
+            print(f"Watchdog failed to start (exit code {proc.returncode})")
+            print(f"Check {DATA_DIR}/watchdog_stderr.log for details")
             return
 
-        print(f"AI Daemon started (PID {proc.pid})")
+        print(f"AI Daemon started (watchdog PID {proc.pid})")
         print(f"  Logs: {DATA_DIR}/daemon.log")
+        print(f"  Watchdog log: {WATCHDOG_LOG}")
         print(f"  Heartbeat: {HEARTBEAT_FILE}")
         print(f"  Status: ai_daemon status")
 
-    def monitor(self) -> None:
-        """Watchdog mode: monitor the daemon and restart if it dies.
+    def run_background_supervisor(self) -> None:
+        """Run as background watchdog: start daemon, then monitor it.
 
-        This runs in a loop, checking heartbeat freshness.
-        If the daemon dies or hangs, restart it.
+        This is called by the internal _watchdog_bg command.
+        It never returns (runs until killed).
         """
-        self.logger.log("WATCHDOG: starting monitor mode")
+        self.logger.log("WATCHDOG: background supervisor starting")
 
         # Write watchdog PID
         WATCHDOG_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
         WATCHDOG_PID_FILE.write_text(str(os.getpid()))
 
+        # Read kwargs from env
+        kwargs = self._kwargs_from_env()
+
         try:
+            # Start the daemon
+            self._start_daemon_subprocess(**kwargs)
+            self.logger.log("WATCHDOG: daemon started, entering monitor loop")
+
+            # Monitor loop
             while True:
+                # Reap any zombie children from previous starts
+                self._reap_children()
+
                 if not is_running():
                     self.logger.log("WATCHDOG: daemon not running -- restarting")
-                    self._run_background()
+                    self._start_daemon_subprocess(**kwargs)
                     time.sleep(10)
                     continue
 
@@ -167,7 +208,117 @@ class Watchdog:
                             pass
                     remove_pid()
                     time.sleep(5)
-                    self._run_background()
+                    self._start_daemon_subprocess(**kwargs)
+
+                time.sleep(CHECK_INTERVAL_S)
+        except KeyboardInterrupt:
+            self.logger.log("WATCHDOG: stopped (keyboard)")
+        except Exception as e:
+            self.logger.log(f"WATCHDOG: fatal error: {e}")
+        finally:
+            try:
+                WATCHDOG_PID_FILE.unlink()
+            except FileNotFoundError:
+                pass
+
+    def _start_daemon_subprocess(self, **kwargs: Any) -> None:
+        """Start daemon as a background subprocess."""
+        # Reap any previous zombie child
+        self._reap_children()
+
+        cmd = [
+            sys.executable, "-m", DAEMON_MODULE,
+            "start", "--fg",
+        ]
+
+        env = os.environ.copy()
+        env["AI_DAEMON_CYCLE_DELAY"] = str(kwargs.get("cycle_delay", 10.0))
+        env["AI_DAEMON_CRASH_COOLDOWN"] = str(kwargs.get("crash_cooldown", 60.0))
+        if kwargs.get("autodev_db_path"):
+            env["AI_DAEMON_DB_PATH"] = kwargs["autodev_db_path"]
+        if kwargs.get("autodev_registry_path"):
+            env["AI_DAEMON_REGISTRY_PATH"] = kwargs["autodev_registry_path"]
+        if kwargs.get("brain_model"):
+            env["AI_DAEMON_BRAIN_MODEL"] = kwargs["brain_model"]
+        if kwargs.get("brain_provider"):
+            env["AI_DAEMON_BRAIN_PROVIDER"] = kwargs["brain_provider"]
+        if kwargs.get("rfl_iterations"):
+            env["AI_DAEMON_RFL_ITERATIONS"] = str(kwargs["rfl_iterations"])
+
+        log_fh = open(DATA_DIR / "stdout.log", "a")
+        err_fh = open(DATA_DIR / "stderr.log", "a")
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=log_fh,
+            stderr=err_fh,
+            env=env,
+            start_new_session=True,
+        )
+
+        self.logger.log(f"WATCHDOG: launched daemon PID {proc.pid}")
+        time.sleep(2)
+
+        if proc.poll() is not None:
+            self.logger.log(f"WATCHDOG: daemon exited immediately (code {proc.returncode})")
+
+    def _reap_children(self) -> None:
+        """Reap any zombie child processes."""
+        import errno
+        try:
+            while True:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+                if pid == 0:
+                    break
+                self.logger.log(f"WATCHDOG: reaped child PID {pid} (status {status})")
+        except ChildProcessError:
+            pass
+
+    def _kwargs_from_env(self) -> dict[str, Any]:
+        """Read daemon kwargs from environment variables."""
+        return {
+            "cycle_delay": float(os.environ.get("AI_DAEMON_CYCLE_DELAY", "10.0")),
+            "crash_cooldown": float(os.environ.get("AI_DAEMON_CRASH_COOLDOWN", "60.0")),
+            "autodev_db_path": os.environ.get("AI_DAEMON_DB_PATH", ""),
+            "autodev_registry_path": os.environ.get("AI_DAEMON_REGISTRY_PATH", ""),
+            "brain_model": os.environ.get("AI_DAEMON_BRAIN_MODEL", ""),
+            "brain_provider": os.environ.get("AI_DAEMON_BRAIN_PROVIDER", ""),
+            "rfl_iterations": int(os.environ.get("AI_DAEMON_RFL_ITERATIONS", "3")),
+        }
+
+    def monitor(self) -> None:
+        """Legacy watchdog monitor mode: monitor the daemon and restart if it dies.
+
+        Runs in a loop, checking heartbeat freshness.
+        Kept for backward compatibility with `ai_daemon monitor`.
+        """
+        self.logger.log("WATCHDOG: starting monitor mode (legacy)")
+
+        WATCHDOG_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+        WATCHDOG_PID_FILE.write_text(str(os.getpid()))
+
+        kwargs = self._kwargs_from_env()
+
+        try:
+            while True:
+                self._reap_children()
+                if not is_running():
+                    self.logger.log("WATCHDOG: daemon not running -- restarting")
+                    self._start_daemon_subprocess(**kwargs)
+                    time.sleep(10)
+                    continue
+
+                if self._is_heartbeat_stale():
+                    self.logger.log("WATCHDOG: heartbeat stale -- killing and restarting")
+                    pid = read_pid()
+                    if pid:
+                        try:
+                            os.kill(pid, 9)
+                        except ProcessLookupError:
+                            pass
+                    remove_pid()
+                    time.sleep(5)
+                    self._start_daemon_subprocess(**kwargs)
 
                 time.sleep(CHECK_INTERVAL_S)
         except KeyboardInterrupt:
