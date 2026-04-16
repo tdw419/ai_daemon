@@ -210,11 +210,87 @@ The daemon is done with this project (for now). Package context so the next sess
 │   └── Used in: HANDOFF (spawn deep work chains)
 │   └── Crash recovery backbone: write handoff.md, chain continues
 │
-└── model_choice/               MODEL ROUTING
-    └── Tiered LLM selection: ollama → zai → gemini → claude
-    └── Used in: ALL phases (cheapest sufficient model)
-    └── Templates: cheap (daemon default), agent, ai_daemon
+├── model_choice/               MODEL ROUTING
+│   └── Tiered LLM selection: ollama → zai → gemini → claude
+│   └── Used in: ALL phases (cheapest sufficient model)
+│   └── Templates: cheap (daemon default), agent, ai_daemon
+│
+├── ctrm/                       TRUTH MANAGEMENT + SELF-IMPROVEMENT
+│   └── Confidence-Weighted Truth Management System (~494K LOC, Python+TypeScript)
+│   └── Core: evaluate claims with confidence scores, self-improve via improvement loop
+│   └── Used in: EXECUTE (decision confidence), REVIEW (self-assessment quality)
+│   └── Key modules the daemon can consume:
+│       ├── ctrm_evaluator.py  Four-axis confidence: simple, transparent, improve, safe
+│       ├── truth_manager.py   SQLite-backed truth claim storage + retrieval
+│       ├── reasoning_engine.py Analysis with transparent self-analysis display
+│       ├── loop_breaker.py    Detect + redirect runaway repetition (no-op cycles)
+│       ├── improvement_generator.py Generate code/config/module improvements
+│       ├── strategic_explorer.py Systematic parameter exploration + exploit/explore balance
+│       └── implementor.py     Actually apply improvements with safety checks
+│   └── Has its own daemon (ctrm_daemon.py) -- different from ai_daemon
+│   └── RFL analysis already done: data/rfl_ctrm/ and data/rfl_ctrm_v2/
 ```
+
+## CTRM Integration Points
+
+CTRM (Confidence-weighted Truth Management) is a different kind of project than the others in the ecosystem. It's not a tool the daemon calls -- it's a framework for how the daemon should *think about confidence*. Three concrete integration points:
+
+### 1. CTRM Evaluator as Decision Quality Gate (EXECUTE phase)
+
+The daemon's brain currently outputs a `confidence: 0.0-1.0` field in its BrainDecision, but that number is made up by the LLM -- there's no calibration. CTRM's evaluator applies a four-axis confidence block:
+
+```python
+# CTRM's evaluate() returns:
+{
+  "is_simple": 0.95,        # Is the change simple and focused?
+  "is_transparent": 0.90,   # Is the reasoning visible?
+  "will_improve": 0.85,     # Will it actually make things better?
+  "is_safe": 0.95,          # Is it safe to apply?
+  "overall_confidence": 0.91,
+  "decision": "approved"
+}
+```
+
+Integration: after the brain generates a BrainDecision but before the hands execute, run CTRM evaluation on the proposed task. If `overall_confidence < 0.70` (CTRM's threshold), the daemon decomposes the task instead of executing blindly. This catches tasks that are vague, risky, or unlikely to improve things.
+
+### 2. Truth Manager as Project Knowledge Store (ALL phases)
+
+CTRM stores "truth claims" -- verified facts about a system -- in SQLite. The daemon currently writes `.ai_daemon/learnings.md` for project context. Truth Manager is the structured version:
+
+- ONBOARD phase: discovered architecture facts go into truth claims (not just prose)
+- EXECUTE phase: after each task, record what was learned ("cargo test requires --release flag for this project") as truths
+- REVIEW phase: query truths for contradictions or stale knowledge
+
+Integration path: `TruthManager` wraps SQLite at `<project>/data/truths.db`. The daemon's context assembly queries it alongside `.ai_daemon/learnings.md`. Truths have confidence scores, so the daemon can weight high-confidence facts over uncertain ones.
+
+### 3. Loop Breaker as Anti-Repetition (EXECUTE phase)
+
+The daemon has stuck detection (memory.py escalation levels), but it's cycle-level -- "3 consecutive failures." CTRM's `LoopBreaker` is finer-grained: it tracks per-parameter repetition and blacklists parameters that keep producing no-op changes.
+
+Integration: when the daemon's executor reports a no-op cycle (tests pass but nothing changed), feed the task parameters to LoopBreaker. If the same type of task keeps producing no-ops, LoopBreaker blacklists it and suggests alternative approaches. This prevents the pattern where the daemon "fixes" the same thing repeatedly.
+
+### What CTRM is NOT in this ecosystem
+
+CTRM is not another autonomous agent competing with the daemon. It's a library the daemon consumes. CTRM has its own daemon (`ctrm_daemon.py`) for its own self-improvement loop, but in this ecosystem, CTRM's modules are imported as libraries:
+
+```
+ai_daemon/daemon.py
+    ├── imports ctrm_evaluator.evaluate()    -- decision quality gate
+    ├── imports ctrm.loop_breaker.LoopBreaker -- anti-repetition
+    └── imports ctrm.truth_manager.TruthManager -- knowledge store
+```
+
+The CTRM daemon itself doesn't run alongside ai_daemon. ai_daemon is the orchestrator; CTRM provides the reasoning primitives.
+
+### CTRM Integration Status
+
+| Module | Status | Integration Point | What's Missing |
+|--------|--------|-------------------|----------------|
+| ctrm_evaluator | NOT YET | EXECUTE (pre-execution gate) | Import + evaluate BrainDecision |
+| truth_manager | NOT YET | ALL (knowledge store) | Query in context assembly |
+| loop_breaker | NOT YET | EXECUTE (anti-repetition) | Feed no-op cycles to it |
+| reasoning_engine | NOT YET | REVIEW (transparent analysis) | Use for reflection quality |
+| improvement_generator | NOT YET | PLAN (task generation) | Alternative task suggestions |
 
 ## Integration Status
 
@@ -224,6 +300,9 @@ The daemon is done with this project (for now). Package context so the next sess
 | possibilities | YES | explorer.py | REVIEW-phase re-exploration |
 | autodev | YES | daemon.py (core) | Phase-aware task routing |
 | model_choice | YES | brain.py, reflector.py, explorer.py | Per-phase model tiers |
+| ctrm_evaluator | NO | -- | EXECUTE pre-execution confidence gate |
+| ctrm truth_manager | NO | -- | Structured knowledge store (replaces prose learnings) |
+| ctrm loop_breaker | NO | -- | Per-task anti-repetition (finer than cycle-level stuck) |
 | roadmap_builder | NO | -- | PLAN phase integration |
 | overengineered | NO | -- | ONBOARD + REVIEW quality gate |
 | prompt_compiler | NO | -- | Brain prompt assembly (replaces raw dumps) |
