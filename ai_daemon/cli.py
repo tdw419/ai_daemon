@@ -90,10 +90,38 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    """Stop daemon + watchdog."""
+    """Stop daemon + watchdog. Kill watchdog first to prevent restart."""
     stopped_something = False
 
-    # Stop the daemon first
+    # Stop the watchdog FIRST so it doesn't restart the daemon
+    if is_watchdog_running():
+        wpid = read_watchdog_pid()
+        if wpid:
+            try:
+                os.kill(wpid, signal.SIGTERM)
+                print(f"Sent SIGTERM to watchdog (PID {wpid})")
+                for _ in range(10):
+                    time.sleep(0.3)
+                    if not is_watchdog_running():
+                        break
+                else:
+                    try:
+                        os.kill(wpid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                print("Watchdog stopped")
+                stopped_something = True
+            except ProcessLookupError:
+                print("Watchdog already stopped")
+        # Clean up watchdog PID file
+        try:
+            WATCHDOG_PID_FILE.unlink()
+        except FileNotFoundError:
+            pass
+    else:
+        print("Watchdog not running")
+
+    # Now stop the daemon
     if is_running():
         pid = read_pid()
         if pid:
@@ -116,29 +144,6 @@ def cmd_stop(args: argparse.Namespace) -> int:
     else:
         print("Daemon not running")
 
-    # Stop the watchdog
-    if is_watchdog_running():
-        wpid = read_watchdog_pid()
-        if wpid:
-            try:
-                os.kill(wpid, signal.SIGTERM)
-                print(f"Sent SIGTERM to watchdog (PID {wpid})")
-                for _ in range(10):
-                    time.sleep(0.3)
-                    if not is_watchdog_running():
-                        break
-                else:
-                    try:
-                        os.kill(wpid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                print("Watchdog stopped")
-                stopped_something = True
-            except ProcessLookupError:
-                print("Watchdog already stopped")
-    else:
-        print("Watchdog not running")
-
     # Clean up stale PID files
     from .shared import remove_pid
     if not is_running():
@@ -153,20 +158,11 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 def cmd_restart(args: argparse.Namespace) -> int:
     """Restart the daemon."""
-    # Stop everything
-    from .daemon import Daemon
-    daemon = Daemon()
-    daemon.stop()
+    # Use stop (kills watchdog first, then daemon)
+    class FakeArgs:
+        pass
+    cmd_stop(FakeArgs())
     time.sleep(2)
-    # Also kill watchdog
-    if is_watchdog_running():
-        wpid = read_watchdog_pid()
-        if wpid:
-            try:
-                os.kill(wpid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        time.sleep(1)
     # Start fresh
     wd = Watchdog()
     wd.start(cycle_delay=args.delay)
