@@ -1,9 +1,0 @@
-{
-  "type": "project",
-  "name": "test_project",
-  "description": "A test project for the daemon",
-  "path": "~/zion/projects/test_project",
-  "language": "python",
-  "priority": 5,
-  "approve": true
-}

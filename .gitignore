@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Runtime / data
+data/*.pid
+data/*.log
+data/heartbeat.json
+data/status.json
+data/stdout.log
+data/stderr.log
+data/memory/
+data/rfl_v2_integration_audit/
+
+# RFL output (development artifacts)
+rfl_output_*/
+rfl_ctrm/
+rfl_ctrm_v2/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
