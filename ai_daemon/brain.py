@@ -382,6 +382,7 @@ class Brain:
             result = mc.generate(
                 prompt,
                 complexity="balanced",
+                template="cheap",
                 model=self.model or None,
                 temperature=0.7,
                 max_tokens=4000,
@@ -392,7 +393,7 @@ class Brain:
             self.logger.log(f"BRAIN: model_choice error: {e}")
 
         # Fallback to hermes chat
-        cmd = ["hermes", "chat", "-q", prompt, "-Q"]
+        cmd = ["hermes", "chat", "-q", prompt, "-Q", "-t", ""]
         if self.model: cmd.extend(["-m", self.model])
         if self.provider: cmd.extend(["--provider", self.provider])
         try:

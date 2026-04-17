@@ -180,13 +180,8 @@ class DaemonV2:
 
         current_phase = Phase(project['phase'])
 
-        # Calculate phase cycles BEFORE updating daemon_state so we compare
-        # against the PREVIOUS cycle's state
-        daemon_state = db.execute("SELECT current_project_id, current_phase FROM daemon_state WHERE id = 1", fetch=True)[0]
-        if daemon_state['current_project_id'] == project_id and daemon_state['current_phase'] == current_phase.value:
-            phase_cycles = memory.get('total_cycles', 0) + 1
-        else:
-            phase_cycles = 1
+        # Calculate phase cycles from project_memory (per-project, survives context switches)
+        phase_cycles = (memory.get('phase_cycles', 0) or 0) + 1
 
         # Get latest reflection recommendation for REVIEW transitions
         reflection_rec = ""
@@ -207,10 +202,10 @@ class DaemonV2:
         if new_phase and new_phase != current_phase:
             logger.info(f"Project {project['name']} transitioning {current_phase} -> {new_phase}")
             db.execute("UPDATE projects SET phase = %s WHERE id = %s", (new_phase.value, project_id))
-            db.execute("UPDATE project_memory SET total_cycles = 0 WHERE project_id = %s", (project_id,))
+            db.execute("UPDATE project_memory SET phase_cycles = 0 WHERE project_id = %s", (project_id,))
             current_phase = new_phase
         else:
-            db.execute("UPDATE project_memory SET total_cycles = total_cycles + 1 WHERE project_id = %s", (project_id,))
+            db.execute("UPDATE project_memory SET phase_cycles = phase_cycles + 1 WHERE project_id = %s", (project_id,))
 
         # 4. Execute Phase
         db.update_daemon_cycle(project_id, task_id, current_phase.value)
@@ -297,18 +292,7 @@ class DaemonV2:
                 )
                 if result:
                     exploration_ctx = self.explorer.build_exploration_context(name)
-
-                    # Store in DB for future reference
-                    db.execute(
-                        "INSERT INTO explorations (project_id, trigger_type, seed_question, tree_data, top_ideas, contrarian, wildcards, node_count, depth) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                        (pid, "pre_plan", result.seed_question,
-                         json.dumps([p for p in result.top_paths]),
-                         json.dumps(result.top_ideas),
-                         json.dumps(result.contrarian_ideas),
-                         json.dumps(result.wildcard_ideas),
-                         result.total_nodes, 2),
-                    )
+                    # Note: explorer._save_result() already persists to DB
             except Exception as e:
                 self.dlog.log(f"PLAN: exploration failed: {e}")
 
@@ -504,7 +488,7 @@ class DaemonV2:
             )
             duration = time.time() - start_time
 
-            if result_text and len(result_text.strip()) > 20:
+            if result_text and "Tests failed" not in result_text and len(result_text.strip()) > 20:
                 success = True
                 exec_summary = result_text.strip()[:500]
                 self.dlog.log(f"EXEC: success ({duration:.0f}s) -- {exec_summary[:80]}")
@@ -637,8 +621,6 @@ class DaemonV2:
 
         # Store reflection in memory notes (reflector.save() handles DB insert)
         self.reflector.save()
-
-        # Also update project_memory notes with reflection insight
         db.execute(
             "UPDATE project_memory SET notes = COALESCE(notes, '') || %s WHERE project_id = %s",
             (f"\n[Reflection #{total_successes}] {reflection.recommendation}: {reflection.recommendation_detail}", pid),
@@ -726,7 +708,7 @@ class DaemonV2:
             pass  # Not a git repo, that's fine
 
         # Step 1: Run hermes chat in project directory
-        cmd = ["hermes", "chat", "-q", prompt, "-Q"]
+        cmd = ["hermes", "chat", "-q", prompt, "-Q", "-t", ""]
         if model:
             cmd.extend(["-m", model])
 

@@ -163,6 +163,7 @@ class Database:
                 consecutive_failures INTEGER DEFAULT 0,
                 stuck_level INTEGER DEFAULT 0,
                 stuck_since TIMESTAMP WITH TIME ZONE,
+                phase_cycles INTEGER DEFAULT 0,
                 notes TEXT,
                 recent_outcomes JSONB DEFAULT '[]',
                 strategies_tried JSONB DEFAULT '[]',
@@ -204,6 +205,8 @@ class Database:
                 recommendation TEXT,
                 should_pause BOOLEAN DEFAULT FALSE,
                 detail TEXT,
+                confidence FLOAT DEFAULT 0.5,
+                reflections_text TEXT,
                 cycle_number INTEGER,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             )
@@ -227,6 +230,11 @@ class Database:
             
         # Initial daemon state
         self.execute("INSERT INTO daemon_state (id) VALUES (1) ON CONFLICT DO NOTHING")
+        
+        # Schema migrations for existing DBs
+        self.execute("ALTER TABLE project_memory ADD COLUMN IF NOT EXISTS phase_cycles INTEGER DEFAULT 0")
+        self.execute("ALTER TABLE reflections ADD COLUMN IF NOT EXISTS confidence FLOAT DEFAULT 0.5")
+        self.execute("ALTER TABLE reflections ADD COLUMN IF NOT EXISTS reflections_text TEXT")
         
         # Stored Functions
         functions = [

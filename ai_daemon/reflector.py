@@ -17,6 +17,8 @@ Output: stored in data/memory/reflections.md (human-readable).
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -140,17 +142,26 @@ class Reflector:
                 fetch=True
             ) or []
             for r in rows:
+                # Handle created_at: psycopg2 returns datetime, not float
+                ca = r.get("created_at")
+                ts = time.time()
+                if ca:
+                    if isinstance(ca, float):
+                        ts = ca
+                    elif hasattr(ca, 'timestamp'):
+                        ts = ca.timestamp()
+
                 self.reflections.append(Reflection(
-                    ts=r.get("created_at", time.time()) if isinstance(r.get("created_at"), float) else time.time(),
+                    ts=ts,
                     project=r.get("project_name", ""),
                     progress=r.get("progress", ""),
                     approach_quality=r.get("approach_quality", ""),
                     failure_pattern=r.get("failure_pattern", ""),
                     recommendation=r.get("recommendation", ""),
                     recommendation_detail=r.get("detail", ""),
-                    confidence=0.5,
+                    confidence=r.get("confidence", 0.5) or 0.5,
                     should_pause=r.get("should_pause", False),
-                    reflections="",
+                    reflections=r.get("reflections_text", ""),
                     cycle_number=r.get("cycle_number", 0),
                 ))
             if rows:
@@ -196,8 +207,8 @@ class Reflector:
             if project:
                 db.execute(
                     "INSERT INTO reflections (project_id, progress, approach_quality, failure_pattern, "
-                    "recommendation, should_pause, detail, cycle_number) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    "recommendation, should_pause, detail, confidence, reflections_text, cycle_number) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         project['id'],
                         latest.progress,
@@ -205,7 +216,9 @@ class Reflector:
                         latest.failure_pattern,
                         latest.recommendation,
                         latest.should_pause,
-                        f"{latest.recommendation_detail} -- {latest.reflections}",
+                        latest.recommendation_detail,
+                        latest.confidence,
+                        latest.reflections,
                         latest.cycle_number,
                     ),
                 )
@@ -288,7 +301,7 @@ class Reflector:
             self.logger.log(f"REFLECTOR: model_choice error: {e}, trying hermes")
             try:
                 result = subprocess.run(
-                    ["hermes", "chat", "-q", prompt, "-Q"],
+                    ["hermes", "chat", "-q", prompt, "-Q", "-t", ""],
                     capture_output=True, text=True, timeout=120,
                 )
                 response = result.stdout.strip() if result.returncode == 0 else ""
